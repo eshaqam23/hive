@@ -18,6 +18,11 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 # from the cars', so this need not match the RMW the car backend pins for them.
 if [ -e "$(ros2 pkg prefix rmw_cyclonedds_cpp 2>/dev/null)/lib/librmw_cyclonedds_cpp.so" ]; then
   export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+  # Loopback only, whatever the shell says. With LOCALHOST discovery alone, Cyclone still sends
+  # its data over the main network interface, and under WSL mirrored networking traffic to that
+  # address need not come back (seen on eth1 172.20.0.16: the fleet's nodes never discovered each
+  # other and rosbridge said "/hive/fleet_control does not exist"). Domain 77 never leaves this host.
+  export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>'
 else
   echo "run_fake_fleet: rmw_cyclonedds_cpp not installed (apt install ros-jazzy-rmw-cyclonedds-cpp);" \
     "using ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}, where rosbridge may not reach /hive/fleet_control" >&2
