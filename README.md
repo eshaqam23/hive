@@ -220,6 +220,17 @@ before anything starts. `HIVE_SIM_WORLD` is ignored (an agent fleet runs the wor
 read an agent's map. `HIVE_BRIDGE_TIMEOUT_MARGIN_S` (default 30) is the bridge's wait past a skill's
 `timeout_s`. `--no-open` keeps Vite from opening a browser; open http://127.0.0.1:5173 yourself.
 
+To view it from another machine without changing the `127.0.0.1` binding, forward the three ports
+over SSH from that machine:
+
+```bash
+ssh -N -L 5173:127.0.0.1:5173 -L 8787:127.0.0.1:8787 -L 8788:127.0.0.1:8788 <host>
+```
+
+Then open http://127.0.0.1:5173 there. The origin is unchanged, so the car backend and the Executive
+accept it. That machine must not run its own Hive at the same time: its 5173, 8787 and 8788 are the
+forwarded ones.
+
 ### Ports and the Executive venv
 
 | Port | Process |

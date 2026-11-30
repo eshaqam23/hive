@@ -176,6 +176,22 @@ unchanged.
 - No LLM planned an A8 mission (map_area, object_held); prompt v3.5 is checked by tests only.
 - Nothing ran on a car or on the desktop (Phase D).
 
+### H1: integration release for the desktop
+
+No behaviour change. hive-agent pins this branch and runs it on the desktop against the real cars.
+
+- **Merged `origin/feature/executive`** for 959223b ("pin the fake fleet's Cyclone DDS to
+  loopback"), which A8 branched before. Without it, under WSL mirrored networking the fake fleet's
+  nodes never discover each other ("/hive/fleet_control does not exist"), and hive-agent's
+  `hive_baseline.sh`, the bridge checks and `b_e2e` all start that fake fleet.
+- **`docs/robot-setup.md` "A second machine (the agent desktop)":** `ROS_STATIC_PEERS` lists every
+  machine that drives a car, one `ufw` rule per machine, the Hyper-V rule on a Windows + WSL2
+  desktop, reserve its IP. The Hive app and a hive-agent fleet never drive the same car: a connected
+  car is a second `/cmd_vel` publisher, so the agent's cmd guard publishes nothing and the agent
+  rejects every goal `manual_override` until the car is disconnected.
+- **README "Running against hive-agent":** viewing from another machine through an SSH tunnel for
+  5173, 8787 and 8788, with the `127.0.0.1` binding unchanged.
+
 ---
 
 ## Summary

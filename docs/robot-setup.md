@@ -84,6 +84,37 @@ Set-NetFirewallHyperVRule -Name "<existing-rule-name>" -LocalPorts 17900-18649 `
 Confirm WSL uses mirrored networking (`.wslconfig` has `networkingMode=mirrored`). Then the Windows
 browser reaches the WSL backend on `127.0.0.1:8787`.
 
+## A second machine (the agent desktop)
+
+A car may be driven by more than one machine: the operator laptop running the Hive app, and the
+desktop running a hive-agent fleet. Every machine that drives a car needs its own entries on that
+car's Pi. Placeholder: `<desktop-ip>`.
+
+1. `ROS_STATIC_PEERS` lists every machine that drives the car, separated by `;`:
+
+   ```bash
+   export ROS_STATIC_PEERS='<laptop-ip>;<desktop-ip>'
+   ```
+
+2. One `ufw` rule per machine IP, each for the car's own range (camera car shown):
+
+   ```bash
+   sudo ufw allow from <laptop-ip> proto udp to any port 17900:18149
+   sudo ufw allow from <desktop-ip> proto udp to any port 17900:18149
+   ```
+
+3. If the desktop is Windows with ROS 2 inside WSL2, it needs the same Hyper-V firewall rule as the
+   laptop ("On the Windows laptop" above), on the desktop.
+
+4. A changed IP breaks its rule, for the desktop exactly as for the laptop ("A changed laptop IP
+   breaks the Pi rule"). Reserve the desktop's address on the router too.
+
+**The Hive app and a hive-agent fleet never drive the same car.** A car connected in the Hive app is
+a second `/cmd_vel` publisher in that car's domain. hive-agent's cmd guard then goes silent (mode
+override: it publishes nothing and drops the motion it was running), and the agent rejects every goal
+for that car with `manual_override` until the car is disconnected in the Hive app. Disconnect a car in
+the app before an agent fleet uses it, and do not connect it while the fleet runs.
+
 ## Running Hive on Windows
 
 `npm run hive` from PowerShell starts Vite with Windows Node and starts the backend inside WSL
