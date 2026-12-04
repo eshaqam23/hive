@@ -15,8 +15,10 @@ import copy
 import hashlib
 import os
 import random
+import math
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -25,9 +27,9 @@ from typing import Any, Optional
 # matches hive_exec.catalog).
 START_LOCATIONS = {"camera_01": "camera_post", "lidar_01": "lidar_post", "gripper_01": "dropoff_zone"}
 SKILLS = {
-    "camera_01": {"inspect_area", "capture_image", "navigate_to"},
-    "lidar_01": {"scan_route", "navigate_to", "map_area"},
-    "gripper_01": {"pick_object", "place_object", "navigate_to"},
+    "camera_01": {"inspect_area", "capture_image", "navigate_to", "find_object", "observe_object", "locate_self"},
+    "lidar_01": {"scan_route", "navigate_to", "map_area", "watch_robot"},
+    "gripper_01": {"pick_object", "place_object", "navigate_to", "locate_self", "fetch_object"},
 }
 OBSERVABLE_AREAS = {"camera_01": {"work_area", "pickup_zone"}}
 OBSERVABLE_ROUTES = {"lidar_01": {"pickup_corridor"}}
@@ -41,10 +43,21 @@ ROUTES = {"pickup_corridor": ("dropoff_zone", "pickup_zone")}
 WITHIN = {"pickup_zone": "work_area"}
 PAYLOAD_LIMIT = {"gripper_01": 0.25}
 DURATION_S = {"navigate_to": 4.0, "inspect_area": 3.0, "capture_image": 2.0, "scan_route": 3.0,
-              "pick_object": 3.0, "place_object": 2.0, "map_area": 6.0}
+              "pick_object": 3.0, "place_object": 2.0, "map_area": 6.0,
+              "find_object": 8.0, "watch_robot": 3.0, "locate_self": 2.0, "observe_object": 4.0, "fetch_object": 6.0}
 ENERGY_PCT = {"navigate_to": 3.0, "inspect_area": 1.0, "capture_image": 0.5, "scan_route": 1.0,
-              "pick_object": 2.0, "place_object": 1.0, "map_area": 4.0}
+              "pick_object": 2.0, "place_object": 1.0, "map_area": 4.0,
+              "find_object": 3.0, "watch_robot": 1.0, "locate_self": 0.5, "observe_object": 1.0, "fetch_object": 3.0}
 BATTERY_START = 80.0
+
+# B7: synthetic map positions (metres, the synthetic map's frame) of the named places, inside the free part of the
+# 4.0 x 3.0 m synthetic arena. Objects and robots stand at their place's point; a second object at the same place
+# stands 0.2 m further along x. Never sensor data: every find/observe/locate result says synthetic.
+PLACE_XY = {"pickup_zone": (2.8, 1.8), "work_area": (2.3, 1.3), "dropoff_zone": (0.7, 2.2),
+            "camera_post": (3.4, 0.5), "lidar_post": (1.9, 0.4)}
+OBJECT_SPACING_M = 0.2
+FIND_SIGMA_M, OBSERVE_SIGMA_M, LOCATE_SIGMA_M = 0.10, 0.05, 0.05  # synthetic position uncertainty
+SELF_LOCALIZING = {"camera_01"}  # locates itself (visual odometry); the others need a peer watching them
 
 # Object pool for the random world (synthetic masses). PROFILE_MASS_KG mirrors
 # catalog.OBJECT_PROFILES (a test checks it); UNKNOWN_MASS_KG are labels with no trusted
@@ -157,6 +170,7 @@ class FakeWorld:
             rid: {"location_id": loc, "battery_pct": BATTERY_START, "carried": None, "health": "ok", "available": True}
             for rid, loc in START_LOCATIONS.items()
         }
+        self.watches: dict[str, str] = {}  # B7: watched robot -> the robot watching it (watch_robot)
         if world == "random":
             self.seed = secrets.randbits(32) if seed is None else seed
             self._randomize(random.Random(self.seed))
@@ -221,7 +235,31 @@ class FakeWorld:
         r = self.robots[robot_id]
         return {"robot_id": robot_id, "location_id": r["location_id"], "battery_pct": round(r["battery_pct"], 2),
                 "health": r["health"], "available": r["available"] and r["health"] == "ok",
-                "carried_object": r["carried"]}
+                "carried_object": r["carried"], "capabilities": self.capabilities(robot_id)}
+
+    @staticmethod
+    def capabilities(robot_id: str) -> dict[str, Any]:
+        """B7: the fake robot's fleet-report capabilities (hive.capabilities.v1): every skill it serves, ready,
+        with all of its catalog ids, so the report narrows nothing the catalog offers."""
+        return {"schema": "hive.capabilities.v1",
+                "skills": {s: {"ready": True} for s in sorted(SKILLS[robot_id])},
+                "areas": sorted(OBSERVABLE_AREAS.get(robot_id, ())),
+                "routes": sorted(OBSERVABLE_ROUTES.get(robot_id, ())),
+                "places": sorted(REACHABLE[robot_id]),
+                "map_areas": sorted(MAP_AREAS.get(robot_id, ())),
+                "place_locations": sorted(REACHABLE[robot_id]) if "place_object" in SKILLS[robot_id] else []}
+
+    # ------------------------------------------------------ B7 positions
+    def object_xy(self, oid: str) -> list[float]:
+        """Synthetic map position of a truth object: its place's point, 0.2 m along x per earlier object there."""
+        loc = self.objects[oid]["location_id"]
+        x, y = PLACE_XY.get(loc, PLACE_XY["work_area"])
+        k = sum(1 for other, o in sorted(self.objects.items()) if other < oid and o["location_id"] == loc)
+        return [round(x + OBJECT_SPACING_M * k, 3), y]
+
+    def robot_xy(self, robot_id: str) -> list[float]:
+        x, y = PLACE_XY.get(self.robots[robot_id]["location_id"], PLACE_XY["work_area"])
+        return [x, y]
 
     # ------------------------------------------------- local preconditions
     def precheck(self, robot_id: str, skill: str, params: dict[str, Any]) -> Optional[dict[str, str]]:
@@ -262,6 +300,18 @@ class FakeWorld:
                 return {"code": "not_holding", "message": f"not holding {params.get('object_id')}"}
             if params.get("location_id") != loc:
                 return {"code": "wrong_location", "message": f"at {loc}, not {params.get('location_id')}"}
+        elif skill == "find_object":
+            if not params.get("query") or not params.get("label") or not params.get("object_id"):
+                return {"code": "bad_params", "message": "find_object needs query plus the Executive's label and "
+                                                         "object_id"}
+        elif skill in ("watch_robot", "observe_object"):
+            other = params.get("robot_id" if skill == "watch_robot" else "helper_id")
+            if other not in self.robots or other == robot_id:
+                return {"code": "bad_target", "message": f"{robot_id} cannot {skill} with {other}"}
+        elif skill == "fetch_object" and r["carried"]:
+            return {"code": "already_holding", "message": f"holding {r['carried']}"}
+        if skill in ("watch_robot", "observe_object", "fetch_object") and not _estimate_ok(params):
+            return {"code": "no_object_estimate", "message": f"{skill} needs the Executive's object_estimate"}
         return None
 
     # ------------------------------------------------------------ execute
@@ -359,6 +409,75 @@ class FakeWorld:
                                energy_used_pct=energy)
             return Outcome("succeeded", result, energy_used_pct=energy)
 
+        # B7. New skills, new keys only. Positions are synthetic (PLACE_XY), and every result says so.
+        if skill == "find_object":
+            label, oid = params["label"], params["object_id"]
+            seen = [tid for tid, o in sorted(self.objects.items()) if o["label"] == label and o["held_by"] is None]
+            if not seen:
+                return Outcome("failed", {"object_id": oid, "found": False, "synthetic": True},
+                               {"code": "object_not_found", "message": f"no {label} found in the arena (synthetic)"},
+                               energy_used_pct=energy)
+            tid = seen[0]
+            if tid != oid:
+                if oid in self.objects:
+                    return Outcome("failed", {"object_id": oid, "found": False, "synthetic": True},
+                                   {"code": "id_in_use", "message": f"{oid} already names another object (synthetic)"},
+                                   energy_used_pct=energy)
+                self.objects[oid] = self.objects.pop(tid)  # the truth object takes the Executive's id
+            xy = self.object_xy(oid)
+            seen_obs = {"kind": "object_seen", "entity_id": oid, "label": label,
+                        "location_id": self.objects[oid]["location_id"],
+                        "attrs": {"xy_map": xy, "sigma": FIND_SIGMA_M, "sources": [robot_id], "stamp": time.time(),
+                                  "synthetic": True}}
+            return Outcome("succeeded", {"object_id": oid, "found": True, "xy_map": xy, "synthetic": True},
+                           observations=[seen_obs], energy_used_pct=energy)
+
+        if skill == "watch_robot":
+            target = params["robot_id"]
+            self.watches[target] = robot_id
+            return Outcome("succeeded", {"robot_id": target, "tracking": True, "xy_map": self.robot_xy(target),
+                                         "synthetic": True}, energy_used_pct=energy)
+
+        if skill == "locate_self":
+            watcher = None if robot_id in SELF_LOCALIZING else self.watches.get(robot_id)
+            if robot_id not in SELF_LOCALIZING and watcher is None:
+                return Outcome("failed", {"located": False, "synthetic": True},
+                               {"code": "not_tracked", "message": f"no peer watches {robot_id} (synthetic)"},
+                               energy_used_pct=energy)
+            return Outcome("succeeded", {"located": True, "xy_map": self.robot_xy(robot_id), "yaw": 0.0,
+                                         "sigma": LOCATE_SIGMA_M, "sources": [watcher or robot_id],
+                                         "synthetic": True}, energy_used_pct=energy)
+
+        if skill == "observe_object":
+            oid, helper = params["object_id"], params["helper_id"]
+            o = self.objects.get(oid)
+            if o is None or o["held_by"]:
+                return Outcome("failed", {"object_id": oid, "synthetic": True},
+                               {"code": "object_not_present", "message": f"{oid} not seen (synthetic)"},
+                               energy_used_pct=energy)
+            xy = self.object_xy(oid)
+            seen_obs = {"kind": "object_seen", "entity_id": oid, "label": o["label"], "location_id": o["location_id"],
+                        "attrs": {"xy_map": xy, "sigma": OBSERVE_SIGMA_M, "sources": [robot_id, helper],
+                                  "stamp": time.time(), "synthetic": True}}
+            return Outcome("succeeded", {"object_id": oid, "helper_id": helper, "xy_map": xy,
+                                         "helper_xy_map": self.robot_xy(helper), "synthetic": True},
+                           observations=[seen_obs], energy_used_pct=energy)
+
+        if skill == "fetch_object":
+            oid = params["object_id"]
+            o = self.objects.get(oid)
+            if o is None or o["held_by"]:
+                return Outcome("failed", {"object_id": oid, "held": False, "synthetic": True},
+                               {"code": "object_not_present", "message": f"{oid} not where it was seen (synthetic)"},
+                               energy_used_pct=energy)
+            if o["mass_kg"] > PAYLOAD_LIMIT.get(robot_id, 0.0):
+                return Outcome("failed", {"object_id": oid, "held": False, "synthetic": True},
+                               {"code": "over_payload", "message": "too heavy"}, energy_used_pct=energy)
+            xy = self.object_xy(oid)
+            o["held_by"], r["carried"], r["location_id"] = robot_id, oid, o["location_id"]
+            return Outcome("succeeded", {"object_id": oid, "held": True, "location_id": r["location_id"],
+                                         "xy_map": xy, "synthetic": True}, energy_used_pct=energy)
+
         return Outcome("failed", {}, {"code": "unsupported_skill", "message": skill})
 
     def snapshot(self) -> dict[str, Any]:
@@ -374,6 +493,14 @@ def _next_id(objects: dict[str, Any], label: str) -> str:
     while f"{label}_{n}" in objects:
         n += 1
     return f"{label}_{n}"
+
+
+def _estimate_ok(params: dict[str, Any]) -> bool:
+    """B7: the envelope carries the Executive's object_estimate with a finite [x, y]."""
+    est = params.get("object_estimate")
+    xy = est.get("xy_map") if isinstance(est, dict) else None
+    return (isinstance(xy, list) and len(xy) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in xy))
 
 
 def _check_seed(seed: Any) -> None:

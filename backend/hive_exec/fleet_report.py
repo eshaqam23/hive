@@ -1,9 +1,11 @@
 """A8: the optional fleet report on a FleetControl status reply (docs/instance-agent-contract.md).
 
 An agent fleet may add a top-level ``fleet`` block and a per-robot ``capabilities`` block to its status
-reply. The fake fleets send neither, and nothing changes for them. A report can only remove what the
-catalog offers: the catalog stays the vocabulary, so unknown skills and ids are dropped on parsing and
-nothing here ever adds a skill, place or area to a robot.
+reply. The fake fleets send no fleet block; since B7 each fake robot sends a capabilities block that lists
+every skill it serves ready with all of its catalog ids (fake_world.FakeWorld.capabilities), so the autonomy
+skills, which need a report, run on the fake fleet too. A report can only remove what the catalog offers: the
+catalog stays the vocabulary, so unknown skills and ids are dropped on parsing and nothing here ever adds a
+skill, place or area to a robot.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .catalog import AREAS, LOCATIONS, MAP_AREAS, ROUTES, SKILLS, RobotDescriptor
+from .catalog import AREAS, AUTONOMY_SKILLS, LOCATIONS, MAP_AREAS, ROUTES, SKILLS, RobotDescriptor
 
 FLEET_SCHEMA = "hive.fleet-report.v1"
 CAPABILITIES_SCHEMA = "hive.capabilities.v1"
@@ -103,9 +105,13 @@ def parse_capabilities(raw: Any) -> Optional[Capabilities]:
 
 
 def report_ineligibility(caps: Optional[Capabilities], tasks: list) -> Optional[str]:
-    """Why a robot's report rules out a binding's tasks (None = the report does not narrow them)."""
+    """Why a robot's report rules out a binding's tasks (None = the report does not narrow them).
+
+    B7: an autonomy skill (catalog.AUTONOMY_SKILLS) needs a report that serves it ready; without a report the
+    catalog alone never offers it."""
     if caps is None:
-        return None
+        needs = next((t.action.kind for t in tasks if t.action.kind in AUTONOMY_SKILLS), None)
+        return None if needs is None else f"{needs} needs a fleet report that serves it ready (none reported)"
     if caps.problem:
         return caps.problem
     for t in tasks:
