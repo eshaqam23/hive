@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .allocator import Allocation, Allocator, binding_tasks
-from .catalog import BATTERY_RESERVE_PCT, ROBOTS, SKILLS, profile_for, route_between
+from .catalog import BATTERY_RESERVE_PCT, ROBOTS, SKILLS, found_object_id, phrase_label, profile_for, route_between
 from .contracts import (
     AllocatedTask,
     Goal,
@@ -146,7 +146,9 @@ def validate(
     proj_loc = {rid: s.location_id for rid, s in robots.items()}
     proj_carry = {rid: s.carried_object for rid, s in robots.items()}
     proj_obj = {oid: {"location_id": b.location_id, "held_by": b.held_by, "label": b.label,
-                      "fresh": world.is_fresh(b.fresh_until)} for oid, b in world.objects.items()}
+                      "fresh": world.is_fresh(b.fresh_until), "xy": b.xy_map is not None}
+                for oid, b in world.objects.items()}
+    found_by: dict[str, str] = {}  # B7: object id -> the find_object task of this plan that names it
     energy: dict[str, float] = {}
     resolved: dict[str, AllocatedTask] = {}
     moves: dict[str, bool] = {}  # navigate_to task ids that actually change the robot's location
@@ -242,6 +244,46 @@ def validate(
                         f"{rid} would be at {proj_loc.get(rid) or 'an unknown location'}, not {a.location_id}.", t.task_id)
                 proj_carry[rid] = None
                 proj_obj[oid].update({"held_by": None, "location_id": a.location_id})
+        elif a.kind == "find_object":
+            # B7: the find names its object <label>_1; later tasks of this plan may use that id.
+            oid, prev = found_object_id(a.query), proj_obj.get(found_object_id(a.query))
+            if prev and prev["held_by"]:
+                err("object_held", f"find_object({a.query!r}) names {oid}, which {prev['held_by']} already holds.",
+                    t.task_id)
+            else:
+                proj_obj[oid] = {"location_id": prev["location_id"] if prev else None, "held_by": None,
+                                 "label": phrase_label(a.query), "fresh": True, "xy": True}
+                found_by[oid] = t.task_id
+        elif a.kind in ("watch_robot", "observe_object", "fetch_object"):
+            o = proj_obj.get(a.object_id)
+            finder = found_by.get(a.object_id)
+            if o is None:
+                err("unknown_object", f"{a.object_id} is not in the observed world and no earlier find_object of this "
+                    "plan names it (find_object(query) names its object <label>_1).", t.task_id)
+            elif finder is not None and finder not in closure.get(t.task_id, set()):
+                err("missing_dependency", f"{t.task_id} uses {a.object_id}, which {finder}'s find_object names; "
+                    f"{t.task_id} must depend on {finder}.", t.task_id)
+            elif not o["xy"]:
+                err("object_position_unknown", f"{a.object_id} has no observed map position; find_object it first.",
+                    t.task_id)
+            other = a.robot_id if a.kind == "watch_robot" else a.helper_id if a.kind == "observe_object" else None
+            if other is not None and other == rid:
+                err("self_reference", f"{rid} cannot {a.kind} with itself ({other}).", t.task_id)
+            if a.kind == "fetch_object" and o is not None:
+                # The carry rule of pick_object: a trusted profile (mass known) within the payload.
+                profile = profile_for(o["label"])
+                if profile is None:
+                    err("unknown_object_profile", f"No trusted profile for {o['label']}: {rid} cannot verify its mass, "
+                        "so it can be found and photographed but not carried.", t.task_id)
+                elif profile.mass_kg > desc.payload_limit_kg:
+                    err("over_payload", f"{o['label']} {profile.mass_kg} kg exceeds {desc.payload_limit_kg} kg.",
+                        t.task_id)
+                if o["held_by"]:
+                    err("object_held", f"{a.object_id} is already held by {o['held_by']}.", t.task_id)
+                if proj_carry.get(rid):
+                    err("capacity", f"{rid} would already hold {proj_carry[rid]} (capacity {desc.capacity}).", t.task_id)
+                proj_carry[rid] = a.object_id
+                o["held_by"] = rid
         resolved[t.task_id] = AllocatedTask(task_id=t.task_id, binding_id=t.binding_id, robot_id=rid,
                                             action=action, depends_on=list(t.depends_on), skill=a.kind)
 

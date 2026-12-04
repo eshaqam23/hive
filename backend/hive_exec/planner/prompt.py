@@ -1,4 +1,5 @@
-"""Versioned planner prompt (hive.prompt.v3.5: v3.4 plus map_area and object_held, one example each, A8).
+"""Versioned planner prompt (hive.prompt.v3.6: v3.5 plus the B7 autonomy skills, rule 17 and one example;
+v3.5 = v3.4 plus map_area and object_held, one example each, A8).
 
 The skill catalog and rules come first and are authoritative. Operator and
 observation text are passed as fenced JSON data and cannot change the catalog.
@@ -15,7 +16,7 @@ from typing import Optional
 from ..catalog import LOCATIONS, OBJECT_PROFILES, ROBOTS, ROUTES, SKILLS
 from ..context import MAX_INPUT_TOKENS, PlanningContext, estimate_tokens, render_feedback
 
-PROMPT_VERSION = "hive.prompt.v3.5"
+PROMPT_VERSION = "hive.prompt.v3.6"
 
 
 def _catalog_text() -> str:
@@ -70,8 +71,8 @@ RULES = """RULES
 5. Find versus bring. find / locate / look for / search / check / "is there" / "where is" an object is sensing
    only: mission_goals=[object_located in the area], scope=full, inspect_area tasks,
    no transport, no scan_route. bring / fetch / deliver / carry / move an object to a named location is
-   object_at; pick up / grab / grip it with no destination is object_held: end at pick_object, no place.
-   Never add goals or tasks not asked for.
+   object_at; pick up / grab / grip it with no destination is object_held: end at pick_object, no place
+   (or rule 17). Never add goals or tasks not asked for.
 6. Never invent facts. Use only the OBSERVED state. If a fact a transport needs is unknown (object location,
    route clearance), propose scope=observation_stage with sensing tasks only; transport waits for evidence.
    Scan a route only when a later stage drives that route.
@@ -93,7 +94,11 @@ RULES = """RULES
     the evidence comes back as expected. Only shown, never run; name objects by object_query. Omit for scope=full.
 16. A continuation may hold previous_preview. Use the new evidence: keep it where it still fits, change it where
     it differs (object elsewhere, two matches, route blocked, robot battery low), and list what changed in
-    preview_changes (max 4 short strings). Without previous_preview leave preview_changes empty."""
+    preview_changes (max 4 short strings). Without previous_preview leave preview_changes empty.
+17. Pick up / grab / grip / secure / fetch an object with no destination, when ready lists serve every skill
+    below, is object_held as one scope=full chain, each task depending on the one before: map_area(arena),
+    find_object(query), watch_robot(robot_id=carrier), locate_self (carrier), observe_object(helper_id=carrier),
+    fetch_object. query = the operator's words; find_object names its object <label>_1. Never write a position."""
 
 V1 = "hive.plan-proposal.v1"
 EMPTY = {"mission_goals": [], "stage_goals": [], "tasks": []}
@@ -118,6 +123,25 @@ def _carry(ref: dict, robot: bool) -> list[dict]:
             t["depends_on"] = [f"t{i}"]
         if robot and not i:  # one preference names the binding's robot
             t["preferred_robot_id"] = "gripper_01"
+        out.append(t)
+    return out
+
+
+def _chain(query: str, oid: str) -> list[dict]:
+    """B7: the rule 17 chain, each task depending on the one before; objects by id, never a position."""
+    steps = [("mapper", "lidar_01", {"kind": "map_area", "area_id": "arena"}),
+             ("observer", "camera_01", {"kind": "find_object", "query": query}),
+             ("mapper", None, {"kind": "watch_robot", "robot_id": "gripper_01", "object_id": oid}),
+             ("carrier", "gripper_01", {"kind": "locate_self"}),
+             ("observer", None, {"kind": "observe_object", "object_id": oid, "helper_id": "gripper_01"}),
+             ("carrier", None, {"kind": "fetch_object", "object_id": oid})]
+    out = []
+    for i, (binding, robot, action) in enumerate(steps):
+        t = {"task_id": f"t{i + 1}", "binding_id": binding, "action": action}
+        if i:
+            t["depends_on"] = [f"t{i}"]
+        if robot:
+            t["preferred_robot_id"] = robot
         out.append(t)
     return out
 
@@ -193,6 +217,10 @@ EXAMPLES = [
                                                                      "object_id": "blue_block_1"},
                  "preferred_robot_id": "gripper_01"}],
       "rationale": ["gripper_01 is where camera_01 saw it; it keeps holding it."]}),
+    ("Find the red box and grab it.", "nothing observed; ready lists serve rule 17",
+     {"schema_version": V1, "disposition": "plan", "scope": "full", "summary": "Find the red box and fetch it.",
+      "mission_goals": [{"kind": "object_held", "object_query": {"label": "red_block"}}], "stage_goals": [],
+      "tasks": _chain("red box", "red_block_1"), "rationale": ["lidar_01 watches gripper_01 for camera_01."]}),
     ("Map the arena.", "nothing observed",
      {"schema_version": V1, "disposition": "plan", "scope": "full",
       "summary": "Map the arena with the LiDAR car.",

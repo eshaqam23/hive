@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from ..catalog import LABEL_PATTERN, LOCATIONS, OBJECT_PROFILES, ROBOTS, canonical_label
+from ..catalog import (LABEL_PATTERN, LOCATIONS, OBJECT_PROFILES, ROBOTS, canonical_label, found_object_id,
+                       normalize_phrase, phrase_label)
 from ..context import PlanningContext
-from ..contracts import NextStagePreview, PlanProposal, PlannerRecord
+from ..contracts import PHRASE_PATTERN, NextStagePreview, PlanProposal, PlannerRecord
 from .base import Planner, PlannerOutput
 from .preview import compute_preview_diff, preview_change_lines
 
@@ -72,6 +73,27 @@ def _label_from(words: list[str]) -> Optional[str]:
     return label if re.fullmatch(LABEL_PATTERN, label) else None
 
 
+def _named(text: str) -> tuple[Optional[str], list[str]]:
+    """(label, the words it came from) for find_label; words are [] when the label came from a fallback."""
+    t = text.lower()
+    sentences = [s.strip() for s in re.split(r"[.;!?\n]+", t) if s.strip()]
+    verb_hits = [(s, m) for s in sentences for m in OBJECT_VERBS.finditer(s)]
+    for s, m in verb_hits:
+        words = _words_after(s, m.end())
+        label = _label_from(words)
+        if label:
+            return label, words
+    for s in sentences:
+        if OBJECT_VERBS.search(s):
+            continue
+        bare = re.sub(r"^(?:(?:the|a|an|my|that|this|some|any)\s+)", "", s)
+        words = _words_after(bare, 0)
+        label = _label_from(words)
+        if label:
+            return label, words
+    return (None if verb_hits else (_profile_in(t) or _colour_in(t))), []
+
+
 def find_label(text: str) -> Optional[str]:
     """The object the operator named, as a canonical snake_case label (open vocabulary).
 
@@ -80,21 +102,19 @@ def find_label(text: str) -> Optional[str]:
     None. Sentences without a verb (clarification answers such as "the red block") are read as a
     bare noun phrase. Text with no verb phrase at all falls back to any profiled object or colour.
     """
-    t = text.lower()
-    sentences = [s.strip() for s in re.split(r"[.;!?\n]+", t) if s.strip()]
-    verb_hits = [(s, m) for s in sentences for m in OBJECT_VERBS.finditer(s)]
-    for s, m in verb_hits:
-        label = _label_from(_words_after(s, m.end()))
-        if label:
-            return label
-    for s in sentences:
-        if OBJECT_VERBS.search(s):
-            continue
-        bare = re.sub(r"^(?:(?:the|a|an|my|that|this|some|any)\s+)", "", s)
-        label = _label_from(_words_after(bare, 0))
-        if label:
-            return label
-    return None if verb_hits else (_profile_in(t) or _colour_in(t))
+    return _named(text)[0]
+
+
+def object_phrase(text: str, label: str) -> str:
+    """B7: find_object's query, the operator's own words for the object ("red box"), when those words give the
+    goal's label (phrase_label); otherwise the label as words ("big red block" -> "red block"), so the object the
+    find names always carries the goal's label."""
+    found, words = _named(text)
+    phrase = normalize_phrase(" ".join(words))
+    if found == label and words and re.fullmatch(PHRASE_PATTERN, phrase) and len(phrase) <= 32 \
+            and phrase_label(phrase) == label:
+        return phrase
+    return label.replace("_", " ")
 
 
 QUESTION_START = re.compile(r"^\s*(what|which|where|how|can|could|is|are|does|do|who|why|tell me)\b")
@@ -141,6 +161,8 @@ def fleet_answer(text: str, robots: list[dict]) -> str:
 # A8: pick up / grab / grip / secure / acquire an object with no destination: object_held (ends at pick_object).
 HOLD_VERBS = re.compile(r"\b(?:pick(?:ing)?\s+up|grab|grip|secure|acquire)\b(?!\s+(?:zone|area)\b)")
 CARRY_VERBS = re.compile(r"\b(?:bring|deliver|carry|move|take|transport|fetch|get)\b")
+FETCH = re.compile(r"\bfetch\b")  # B7: with the autonomy chain and no destination, fetch is a hold
+OTHER_CARRY_VERBS = re.compile(r"\b(?:bring|deliver|carry|move|take|transport|get)\b")
 UNSUPPORTED = re.compile(r"\b(fly|drone|cook|paint|swim|climb|stairs|weld|charge|dance|open the door|elevator)\b")
 
 
@@ -168,8 +190,11 @@ QUESTION_OPTIONS = {
 }
 
 
-def parse_goals(text: str) -> tuple[list[dict], list[str], Optional[str]]:
-    """Return (goals, issues, clarification_question) from English text."""
+def parse_goals(text: str, fetch_holds: bool = False) -> tuple[list[dict], list[str], Optional[str]]:
+    """Return (goals, issues, clarification_question) from English text.
+
+    B7: ``fetch_holds`` (the fleet serves the autonomy chain, see autonomy_cast) makes "fetch X" with no named
+    destination a hold too: fetch_object keeps the object."""
     t = text.lower()
     if UNSUPPORTED.search(t):
         return [], [f"unsupported request: '{UNSUPPORTED.search(t).group(0)}' has no matching skill"], None
@@ -185,7 +210,9 @@ def parse_goals(text: str) -> tuple[list[dict], list[str], Optional[str]]:
 
     # "pick up the red block (from the pickup zone)": held, no place. A drop-off destination or another carry
     # verb ("grab it and bring it to the drop-off zone") keeps it a delivery.
-    if HOLD_VERBS.search(t) and not photo and dest != "dropoff_zone" and not CARRY_VERBS.search(t):
+    fetch_only = bool(fetch_holds and dest is None and FETCH.search(t) and not OTHER_CARRY_VERBS.search(t))
+    if (HOLD_VERBS.search(t) or fetch_only) and not photo and dest != "dropoff_zone" and \
+            (fetch_only or not CARRY_VERBS.search(t)):
         if not label:
             return [], ["no object label given"], ASK_HOLD
         return [{"kind": "object_held", "object_query": {"label": label}}], [], None
@@ -259,6 +286,55 @@ def _next_stage_preview(target: Optional[dict], label: str, dest: Optional[str],
     return {"summary": summary, "tasks": tasks, "waits_for": waits}
 
 
+# B7: the autonomy chain's roles: binding -> the two skills its robot must serve ready.
+AUTONOMY_ROLES = (("mapper", ("map_area", "watch_robot")), ("observer", ("find_object", "observe_object")),
+                  ("carrier", ("locate_self", "fetch_object")))
+
+
+def ready_skills(row: dict) -> set[str]:
+    """B7: the skills a robot's fleet report serves ready, from its context row's "ready" text ("map_area(arena)
+    watch_robot" -> {map_area, watch_robot}); empty without a report."""
+    return {part.split("(", 1)[0] for part in str(row.get("ready") or "").split()}
+
+
+def autonomy_cast(robots: list[dict]) -> Optional[dict[str, str]]:
+    """B7: binding -> robot for find -> watch -> locate -> observe -> fetch, or None when a role has no robot.
+
+    Per role, the first available robot (by id) whose fleet report serves both of the role's skills ready, one
+    robot per role. Without fleet reports nothing is served (an autonomy skill needs a report)."""
+    cast: dict[str, str] = {}
+    for binding, skills in AUTONOMY_ROLES:
+        rid = next((r["robot_id"] for r in sorted(robots, key=lambda r: r["robot_id"])
+                    if r.get("available") and set(skills) <= ready_skills(r) and r["robot_id"] not in cast.values()),
+                   None)
+        if rid is None:
+            return None
+        cast[binding] = rid
+    return cast
+
+
+def _autonomy_plan(goals: list[dict], label: str, phrase: str, cast: dict[str, str]) -> PlanProposal:
+    """B7: map_area(arena) -> find_object -> watch_robot -> locate_self -> observe_object -> fetch_object, each task
+    depending on the one before. Objects are named by id only; positions never appear in the plan."""
+    oid, carrier = found_object_id(phrase), cast["carrier"]
+    steps = [("mapper", {"kind": "map_area", "area_id": "arena"}),
+             ("observer", {"kind": "find_object", "query": phrase}),
+             ("mapper", {"kind": "watch_robot", "robot_id": carrier, "object_id": oid}),
+             ("carrier", {"kind": "locate_self"}),
+             ("observer", {"kind": "observe_object", "object_id": oid, "helper_id": carrier}),
+             ("carrier", {"kind": "fetch_object", "object_id": oid})]
+    tasks = [_task(f"t{i + 1}", binding, action, [f"t{i}"] if i else [], cast[binding])
+             for i, (binding, action) in enumerate(steps)]
+    why = [f"{cast['mapper']} maps the arena first, so every position after it is in one map frame.",
+           f"{cast['observer']} finds the {phrase} and later sees it beside {carrier}; the object's map position "
+           "stays in the Executive's world model, never in the plan.",
+           f"{carrier} has no camera or LiDAR: {cast['mapper']} watches it so it can locate itself, then it fetches "
+           f"{oid} and keeps holding it.",
+           "Each task waits for the one before: one chain of fresh sensor evidence."]
+    return _p(disposition="plan", scope="full", summary=f"Find the {phrase} and fetch it with {carrier}.",
+              mission_goals=goals, tasks=tasks, rationale=why)
+
+
 def plan_for_goals(goals: list[dict], ctx: PlanningContext) -> PlanProposal:
     objects = [o for o in ctx.observed["objects"] if o["fresh"] or o["held_by"]]
     routes = ctx.observed["routes"]
@@ -280,6 +356,9 @@ def plan_for_goals(goals: list[dict], ctx: PlanningContext) -> PlanProposal:
         if dest is None and held:
             return _p(disposition="reject", summary=f"{held[0]['object_id']} is already held by {held[0]['held_by']}.",
                       mission_goals=goals, issues=["goal already satisfied"])
+        cast = autonomy_cast(ctx.robots) if dest is None else None
+        if cast:  # B7: the fleet serves the autonomy chain; no named place, no prior sighting needed
+            return _autonomy_plan(goals, label, object_phrase(_operator_text(ctx), label), cast)
         if not carrier["available"]:
             return _p(disposition="reject", summary="The gripper robot is unavailable; no carrier can transport.",
                       mission_goals=goals, issues=["gripper_01 unavailable"])
@@ -407,6 +486,12 @@ def _apply_feedback_text(text: str, feedback: list[str], directives: dict[str, b
     return text, [note]
 
 
+def _operator_text(ctx: PlanningContext) -> str:
+    """The command plus every clarification answer, as the baseline reads them."""
+    answers = [c.get("answer") or "" for c in ctx.clarifications] or [(ctx.clarification or {}).get("answer", "")]
+    return ". ".join(x for x in [ctx.command, *answers] if x.strip())
+
+
 BASELINE_LABEL = "Baseline (no LLM)"
 
 
@@ -426,16 +511,13 @@ class BaselinePlanner(Planner):
                 notes.append("Operator feedback noted; the baseline cannot change approved mission goals, so it "
                              "re-planned the same goals (an LLM planner can follow the feedback).")
         else:
-            text = ctx.command
-            answers = [c.get("answer") or "" for c in ctx.clarifications] or \
-                [(ctx.clarification or {}).get("answer", "")]
-            text = ". ".join(x for x in [text, *answers] if x.strip())
+            text = _operator_text(ctx)
             if directives is not None:
                 text, notes = _apply_feedback_text(text, ctx.operator_feedback, directives)
             if is_fleet_question(ctx.command) and not ctx.clarifications:
                 return PlannerOutput(_p(disposition="answer", summary="Fleet question answered from the catalog.",
                                         answer=fleet_answer(ctx.command, ctx.robots)), record)
-            goals, issues, question = parse_goals(text)
+            goals, issues, question = parse_goals(text, fetch_holds=autonomy_cast(ctx.robots) is not None)
             if question:
                 return PlannerOutput(_p(disposition="clarify", summary="The request is ambiguous.", issues=issues,
                                         clarification_question=question,
