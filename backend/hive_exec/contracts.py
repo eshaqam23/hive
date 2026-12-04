@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .catalog import LABEL_PATTERN, canonical_label
+from .catalog import LABEL_PATTERN, canonical_label, normalize_phrase
 
 PLAN_PROPOSAL_SCHEMA = "hive.plan-proposal.v1"
 TASK_ENVELOPE_SCHEMA = "hive.task-envelope.v1"
@@ -33,8 +33,13 @@ MapAreaId = Literal["arena"]  # A8: areas a robot can map (catalog.MAP_AREAS)
 # which labels have a trusted profile (mass known) and may therefore be carried.
 ObjectLabel = Annotated[str, Field(pattern=LABEL_PATTERN)]
 SkillKind = Literal[
-    "navigate_to", "inspect_area", "capture_image", "scan_route", "pick_object", "place_object", "map_area"
+    "navigate_to", "inspect_area", "capture_image", "scan_route", "pick_object", "place_object", "map_area",
+    "find_object", "watch_robot", "locate_self", "observe_object", "fetch_object",
 ]
+# B7: what the operator called an object, in their own words, for the robot's detector ("red box"). Lowercase
+# letters and single spaces only, at most six words: no digit, so no coordinate can travel in it.
+PHRASE_PATTERN = r"^[a-z]+( [a-z]+){0,5}$"
+ObjectPhrase = Annotated[str, Field(min_length=1, max_length=32, pattern=PHRASE_PATTERN)]
 
 ObjectId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}_[0-9]{1,3}$")]
 TaskId = Annotated[str, Field(pattern=r"^t[0-9]{1,2}$")]
@@ -107,8 +112,42 @@ class MapArea(Strict):
     area_id: MapAreaId
 
 
+# B7: the autonomy skills. No action carries a position: the planner names objects by id, and the Executive fills
+# the object's latest map estimate (and a find's label and object id) into the envelope params at dispatch.
+class FindObject(Strict):
+    kind: Literal["find_object"]
+    query: ObjectPhrase
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _normal(cls, v: Any) -> Any:
+        return normalize_phrase(v) if isinstance(v, str) else v
+
+
+class WatchRobot(Strict):
+    kind: Literal["watch_robot"]
+    robot_id: RobotId
+    object_id: ObjectId
+
+
+class LocateSelf(Strict):
+    kind: Literal["locate_self"]
+
+
+class ObserveObject(Strict):
+    kind: Literal["observe_object"]
+    object_id: ObjectId
+    helper_id: RobotId
+
+
+class FetchObject(Strict):
+    kind: Literal["fetch_object"]
+    object_id: ObjectId
+
+
 Action = Annotated[
-    Union[NavigateTo, InspectArea, CaptureImage, ScanRoute, PickObject, PlaceObject, MapArea],
+    Union[NavigateTo, InspectArea, CaptureImage, ScanRoute, PickObject, PlaceObject, MapArea,
+          FindObject, WatchRobot, LocateSelf, ObserveObject, FetchObject],
     Field(discriminator="kind"),
 ]
 

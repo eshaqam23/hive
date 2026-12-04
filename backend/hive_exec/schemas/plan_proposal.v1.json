@@ -46,6 +46,50 @@
       "title": "CaptureImage",
       "type": "object"
     },
+    "FetchObject": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "fetch_object",
+          "title": "Kind",
+          "type": "string"
+        },
+        "object_id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}_[0-9]{1,3}$",
+          "title": "Object Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "object_id"
+      ],
+      "title": "FetchObject",
+      "type": "object"
+    },
+    "FindObject": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "find_object",
+          "title": "Kind",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z]+( [a-z]+){0,5}$",
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "query"
+      ],
+      "title": "FindObject",
+      "type": "object"
+    },
     "ImageCapturedGoal": {
       "additionalProperties": false,
       "properties": {
@@ -98,6 +142,21 @@
         "object_query"
       ],
       "title": "InspectArea",
+      "type": "object"
+    },
+    "LocateSelf": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "locate_self",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "LocateSelf",
       "type": "object"
     },
     "MapArea": {
@@ -290,6 +349,37 @@
       "title": "ObjectQuery",
       "type": "object"
     },
+    "ObserveObject": {
+      "additionalProperties": false,
+      "properties": {
+        "helper_id": {
+          "enum": [
+            "camera_01",
+            "lidar_01",
+            "gripper_01"
+          ],
+          "title": "Helper Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "observe_object",
+          "title": "Kind",
+          "type": "string"
+        },
+        "object_id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}_[0-9]{1,3}$",
+          "title": "Object Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "object_id",
+        "helper_id"
+      ],
+      "title": "ObserveObject",
+      "type": "object"
+    },
     "PickObject": {
       "additionalProperties": false,
       "properties": {
@@ -429,12 +519,17 @@
           "discriminator": {
             "mapping": {
               "capture_image": "#/$defs/CaptureImage",
+              "fetch_object": "#/$defs/FetchObject",
+              "find_object": "#/$defs/FindObject",
               "inspect_area": "#/$defs/InspectArea",
+              "locate_self": "#/$defs/LocateSelf",
               "map_area": "#/$defs/MapArea",
               "navigate_to": "#/$defs/NavigateTo",
+              "observe_object": "#/$defs/ObserveObject",
               "pick_object": "#/$defs/PickObject",
               "place_object": "#/$defs/PlaceObject",
-              "scan_route": "#/$defs/ScanRoute"
+              "scan_route": "#/$defs/ScanRoute",
+              "watch_robot": "#/$defs/WatchRobot"
             },
             "propertyName": "kind"
           },
@@ -459,6 +554,21 @@
             },
             {
               "$ref": "#/$defs/MapArea"
+            },
+            {
+              "$ref": "#/$defs/FindObject"
+            },
+            {
+              "$ref": "#/$defs/WatchRobot"
+            },
+            {
+              "$ref": "#/$defs/LocateSelf"
+            },
+            {
+              "$ref": "#/$defs/ObserveObject"
+            },
+            {
+              "$ref": "#/$defs/FetchObject"
             }
           ],
           "title": "Action"
@@ -506,6 +616,37 @@
         "action"
       ],
       "title": "TaskSpec",
+      "type": "object"
+    },
+    "WatchRobot": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "watch_robot",
+          "title": "Kind",
+          "type": "string"
+        },
+        "object_id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}_[0-9]{1,3}$",
+          "title": "Object Id",
+          "type": "string"
+        },
+        "robot_id": {
+          "enum": [
+            "camera_01",
+            "lidar_01",
+            "gripper_01"
+          ],
+          "title": "Robot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "robot_id",
+        "object_id"
+      ],
+      "title": "WatchRobot",
       "type": "object"
     }
   },

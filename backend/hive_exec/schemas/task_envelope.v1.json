@@ -40,7 +40,12 @@
         "scan_route",
         "pick_object",
         "place_object",
-        "map_area"
+        "map_area",
+        "find_object",
+        "watch_robot",
+        "locate_self",
+        "observe_object",
+        "fetch_object"
       ],
       "title": "Skill",
       "type": "string"

@@ -57,8 +57,30 @@ SKILLS: dict[str, SkillDef] = {
                  "Lidar explores an area it can map and saves an occupancy map; reports coverage. "
                  "May fail with a partial map (coverage below target).",
                  6.0, 4.0, "robot reports a saved map with coverage >= target", timeout_s=480.0),
+        # B7: the autonomy skills. The planner names objects by id only; the Executive fills what the robot needs
+        # (the find's label and object id, the object's latest map estimate) into the envelope params. Each
+        # timeout_s must cover the agent's elapsed bound for the skill (B8 checks it; DECISIONS.md B7).
+        SkillDef("find_object", "find_object(query)",
+                 "Camera car searches the arena for query (the operator's words) and reports the object's map "
+                 "position; it is named <label>_1.",
+                 8.0, 3.0, "robot reports the object seen with a map position", timeout_s=300.0),
+        SkillDef("watch_robot", "watch_robot(robot_id, object_id)",
+                 "LiDAR car tracks robot_id near the object so that robot can locate itself.",
+                 3.0, 1.0, "robot reports the watched robot tracked", timeout_s=120.0),
+        SkillDef("locate_self", "locate_self()",
+                 "Robot finds its own map pose (own sensors or a watching peer).",
+                 2.0, 0.5, "robot reports its map pose", timeout_s=120.0),
+        SkillDef("observe_object", "observe_object(object_id, helper_id)",
+                 "Camera car sees the object beside the helper and refreshes its map position.",
+                 4.0, 1.0, "robot reports the object seen with a fresh map position", timeout_s=240.0),
+        SkillDef("fetch_object", "fetch_object(object_id)",
+                 "Gripper drives to the object's latest map position, grabs it and keeps holding it.",
+                 6.0, 3.0, "gripper confirms object held", timeout_s=600.0),
     ]
 }
+
+# B7: skills a robot runs only when its fleet report serves them ready (fleet_report.report_ineligibility).
+AUTONOMY_SKILLS = frozenset({"find_object", "watch_robot", "locate_self", "observe_object", "fetch_object"})
 
 
 @dataclass(frozen=True)
@@ -104,17 +126,17 @@ ROBOTS: dict[str, RobotDescriptor] = {
     for r in [
         RobotDescriptor(
             "camera_01", "Camera RC Car", "cameraRcCar",
-            ("inspect_area", "capture_image", "navigate_to"),
+            ("inspect_area", "capture_image", "navigate_to", "find_object", "observe_object", "locate_self"),
             start_location="camera_post", reachable_locations=("camera_post",),
             observable_areas=("work_area", "pickup_zone"),
             ros_action="/camera_01/execute_skill",
             notes="Identifies trusted object profiles; does not measure mass from pixels.",
-            sensors=("rgb_camera",),
-            localization="fixed at camera_post (synthetic)",
+            sensors=("rgbd_camera",),
+            localization="visual odometry; located by a peer LiDAR",
         ),
         RobotDescriptor(
             "lidar_01", "LiDAR RC Car", "lidarRcCar",
-            ("scan_route", "navigate_to", "map_area"),
+            ("scan_route", "navigate_to", "map_area", "watch_robot"),
             start_location="lidar_post", reachable_locations=("lidar_post",),
             observable_routes=("pickup_corridor",), map_areas=("arena",),
             ros_action="/lidar_01/execute_skill",
@@ -123,13 +145,12 @@ ROBOTS: dict[str, RobotDescriptor] = {
         ),
         RobotDescriptor(
             "gripper_01", "Gripper RC Car", "gripperRcCar",
-            ("pick_object", "place_object", "navigate_to"),
+            ("pick_object", "place_object", "navigate_to", "locate_self", "fetch_object"),
             start_location="dropoff_zone", reachable_locations=("dropoff_zone", "pickup_zone"),
             payload_limit_kg=0.25, capacity=1,
             ros_action="/gripper_01/execute_skill",
             sensors=(),
-            localization="no onboard camera or LiDAR; in simulation it drives between named poses by dead "
-                         "reckoning; it cannot detect obstacles or confirm its position itself (synthetic)",
+            localization="tracked by a peer LiDAR",
         ),
     ]
 }
@@ -212,6 +233,22 @@ def canonical_label(label: str) -> str:
 
 def profile_for(label: Optional[str]) -> Optional[ObjectProfile]:
     return OBJECT_PROFILES.get(canonical_label(label)) if label else None
+
+
+def normalize_phrase(text: str) -> str:
+    """B7: an object phrase as find_object carries it: lowercase words split by single spaces ("Red-box" -> "red box")."""
+    return " ".join(re.sub(r"[_\-]+", " ", text.lower()).split())
+
+
+def phrase_label(phrase: str) -> str:
+    """B7: the object label a find_object query gives its object: the phrase as a canonical label (red box -> red_block)."""
+    return canonical_label(normalize_phrase(phrase))
+
+
+def found_object_id(phrase: str) -> str:
+    """B7: the object id a find_object query names: <label>_1. The Executive sends it in the envelope and the robot
+    reports what it finds under it, so the planner can name the object before it is found."""
+    return f"{phrase_label(phrase)}_1"
 
 BATTERY_START_PCT = 80.0
 BATTERY_RESERVE_PCT = 20.0
