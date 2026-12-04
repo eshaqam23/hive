@@ -378,3 +378,106 @@ def test_a8_object_held_plan_without_a_pick_does_not_project_the_goal():
     res, _ = run(_proposal([_t("t1", "carrier", NAV_PICKUP)], goals=HELD))
     msgs = [f.message for f in res.report.findings if f.code == "goal_not_projected"]
     assert msgs == ["Plan does not project red_block held."]
+
+
+# ---------------------------------------------------------------- B7: the autonomy skills
+from hive_exec.fleet_report import parse_capabilities  # noqa: E402
+from hive_exec.sim.fake_world import FakeWorld  # noqa: E402
+
+HELD = [{"kind": "object_held", "object_query": {"label": "red_block"}}]
+B7_MAP = {"kind": "map_area", "area_id": "arena"}
+B7_FIND = {"kind": "find_object", "query": "red box"}
+B7_WATCH = {"kind": "watch_robot", "robot_id": "gripper_01", "object_id": "red_block_1"}
+B7_OBSERVE = {"kind": "observe_object", "object_id": "red_block_1", "helper_id": "gripper_01"}
+B7_FETCH = {"kind": "fetch_object", "object_id": "red_block_1"}
+B7_CHAIN = [_t("t1", "mapper", B7_MAP), _t("t2", "observer", B7_FIND, ["t1"]),
+            _t("t3", "mapper", B7_WATCH, ["t2"]), _t("t4", "carrier", {"kind": "locate_self"}, ["t3"]),
+            _t("t5", "observer", B7_OBSERVE, ["t4"]), _t("t6", "carrier", B7_FETCH, ["t5"])]
+
+
+def _reporting(**override):
+    """Robots whose fleet reports are the fake fleet's (every skill ready), with per-robot overrides."""
+    robots = initial_robot_states()
+    for rid, r in robots.items():
+        r.capabilities = parse_capabilities(override.get(rid, FakeWorld.capabilities(rid)))
+    return robots
+
+
+def _messages(res):
+    return " ".join(f.message for f in res.report.findings if f.severity == "error")
+
+
+def test_b7_validator_refuses_autonomy_skills_without_a_ready_report_then_accepts_one():
+    p = _proposal(B7_CHAIN, goals=HELD)
+    res, _ = run(p, world=ObservedWorld())  # no fleet report: the catalog alone never offers them
+    assert not res.report.ok and "no_eligible_robot" in codes(res)
+    assert "needs a fleet report that serves it ready" in _messages(res)
+    camera = FakeWorld.capabilities("camera_01")
+    camera["skills"]["find_object"] = {"ready": False, "code": "perception_down", "reason": "no detector"}
+    res, alloc = run(p, world=ObservedWorld(), robots=_reporting(camera_01=camera))
+    assert not res.report.ok and alloc.robots["observer"] is None
+    assert "find_object not ready in the fleet report (perception_down: no detector)" in _messages(res)
+    del camera["skills"]["find_object"]
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting(camera_01=camera))
+    assert "find_object not in the fleet report" in _messages(res)
+    res, alloc = run(p, world=ObservedWorld(), robots=_reporting())
+    assert res.report.ok, res.report.findings
+    assert alloc.robots == {"mapper": "lidar_01", "observer": "camera_01", "carrier": "gripper_01"}
+    assert [t.robot_id for t in res.tasks] == ["lidar_01", "camera_01", "lidar_01", "gripper_01", "camera_01",
+                                               "gripper_01"]
+
+
+def test_b7_an_object_no_find_names_is_refused():
+    p = _proposal([_t("t1", "carrier", B7_FETCH)], goals=HELD)
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting())
+    assert "unknown_object" in codes(res) and "find_object(query) names its object <label>_1" in _messages(res)
+    p = _proposal([_t("t1", "observer", {"kind": "find_object", "query": "red brick"}),
+                   _t("t2", "carrier", {"kind": "fetch_object", "object_id": "red_box_1"}, ["t1"])], goals=HELD)
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting())  # red brick names red_block_1, not red_box_1
+    assert "unknown_object" in codes(res)
+
+
+def test_b7_a_use_of_the_found_object_must_depend_on_the_find():
+    p = _proposal([_t("t1", "observer", B7_FIND), _t("t2", "carrier", B7_FETCH)], goals=HELD)
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting())
+    assert "missing_dependency" in codes(res) and "t2 must depend on t1" in _messages(res)
+
+
+def test_b7_an_object_seen_without_a_map_position_cannot_be_fetched():
+    res, _ = run(_proposal([_t("t1", "carrier", B7_FETCH)], goals=HELD), robots=_reporting())  # inspect_area belief
+    assert "object_position_unknown" in codes(res)
+    w = _known_world()
+    w.accept(Observation(kind="object_seen", entity_id="red_block_1", label="red_block", location_id="pickup_zone",
+                         attrs={"xy_map": [2.8, 1.8], "sigma": 0.05}), "camera_01")
+    res, _ = run(_proposal([_t("t1", "carrier", B7_FETCH)], goals=HELD), world=w, robots=_reporting())
+    assert res.report.ok, res.report.findings
+
+
+def test_b7_a_robot_cannot_watch_or_help_itself():
+    p = _proposal([_t("t1", "observer", B7_FIND),
+                   _t("t2", "mapper", dict(B7_WATCH, robot_id="lidar_01"), ["t1"])], goals=HELD)
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting())
+    assert "self_reference" in codes(res)
+    p = _proposal([_t("t1", "observer", B7_FIND),
+                   _t("t2", "observer", dict(B7_OBSERVE, helper_id="camera_01"), ["t1"])], goals=HELD)
+    res, _ = run(p, world=ObservedWorld(), robots=_reporting())
+    assert "self_reference" in codes(res)
+
+
+def test_b7_fetch_keeps_the_carry_rule_and_the_goal_check():
+    crate = [_t("t1", "observer", {"kind": "find_object", "query": "mystery crate"}),
+             _t("t2", "carrier", {"kind": "fetch_object", "object_id": "mystery_crate_1"}, ["t1"])]
+    res, _ = run(_proposal(crate, goals=[{"kind": "object_held", "object_query": {"label": "mystery_crate"}}]),
+                 world=ObservedWorld(), robots=_reporting())
+    assert "unknown_object_profile" in codes(res)
+    big = [_t("t1", "observer", {"kind": "find_object", "query": "big red block"}),
+           _t("t2", "carrier", {"kind": "fetch_object", "object_id": "big_red_block_1"}, ["t1"])]
+    res, _ = run(_proposal(big, goals=HELD), world=ObservedWorld(), robots=_reporting())
+    assert "goal_not_projected" in codes(res)  # big_red_block is not the goal's red_block
+
+
+def test_b7_find_of_an_object_already_held_is_refused():
+    w = ObservedWorld()
+    w.set_possession("red_block_1", "gripper_01", None, "gripper_01", "a1")
+    res, _ = run(_proposal([_t("t1", "observer", B7_FIND)], goals=HELD), world=w, robots=_reporting())
+    assert "object_held" in codes(res)

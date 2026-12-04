@@ -295,7 +295,7 @@ def _example(prefix):
 def test_prompt_v3_rules_cover_find_answer_and_asking():
     from hive_exec.planner.prompt import PROMPT_VERSION, RULES, system_prompt
 
-    assert PROMPT_VERSION == "hive.prompt.v3.5" and "hive.prompt.v3.5" in system_prompt()
+    assert PROMPT_VERSION == "hive.prompt.v3.6" and "hive.prompt.v3.6" in system_prompt()
     for phrase in ["Write your own summary and rationale for this command; do not reuse example text.",
                    "object_located", "no scan_route", "the field", "work_area", "ONE short question",
                    "Never map an unnamed destination to dropoff_zone", "operator's own noun",
@@ -350,8 +350,9 @@ def test_prompt_v3_fits_the_token_budget_with_clarification_history():
                         robots=initial_robot_states(), world=ObservedWorld(), clarifications=hist)
     total = (estimate_tokens(system_prompt()) + estimate_tokens(user_prompt(ctx))
              + estimate_tokens(json.dumps(wire.planning_schema())) // 4)
-    # WS4: was 50 %; the preview rules and schema need the room. A8: 62 % for map_area + object_held (DECISIONS)
-    assert total < MAX_INPUT_TOKENS * 62 // 100
+    # WS4: was 50 %; the preview rules and schema need the room. A8: 62 % for map_area + object_held; B7: 72 %
+    # for the five autonomy skills, rule 17 and the chain example (DECISIONS)
+    assert total < MAX_INPUT_TOKENS * BUDGET_PCT // 100
 
 
 # ---------------------------------------------------------------- WS3: plan rationale and sensorless navigation
@@ -360,11 +361,11 @@ def test_prompt_catalog_lists_each_robots_sensors_and_localization():
     from hive_exec.planner.prompt import _catalog_text
 
     text = _catalog_text()
-    assert "rgb_camera" in text and "2d_lidar" in text
+    assert "rgbd_camera" in text and "2d_lidar" in text
     for r in ROBOTS.values():
         assert r.localization.replace(" (synthetic)", "") in text, r.robot_id  # the label is dropped to save tokens
     gripper_line = next(ln for ln in text.splitlines() if ln.startswith("- gripper_01"))
-    assert "sensors none" in gripper_line and "no onboard camera or LiDAR" in gripper_line
+    assert "sensors none" in gripper_line and "tracked by a peer LiDAR" in gripper_line
 
 
 def test_prompt_rule_asks_the_planner_to_decide_and_explain_sensorless_navigation():
@@ -395,7 +396,8 @@ def test_prompt_growth_for_rationale_stays_under_600_chars():
     # v3 -> v3.1 added < 600; v3.1 -> v3.2 (preview) may add PROMPT_WS4_BUDGET more (see the WS4 test below)
     from hive_exec.planner.prompt import system_prompt
 
-    assert len(system_prompt()) - PROMPT_V3_CHARS < 600 + PROMPT_WS4_BUDGET + PROMPT_FIX_BUDGET + PROMPT_A8_BUDGET
+    assert len(system_prompt()) - PROMPT_V3_CHARS < (600 + PROMPT_WS4_BUDGET + PROMPT_FIX_BUDGET + PROMPT_A8_BUDGET
+                                                        + PROMPT_B7_BUDGET)
 
 
 def test_prompt_with_rationale_still_fits_the_token_budget():
@@ -433,10 +435,10 @@ def _preview_context(preview=True, robots=None):
                          previous_preview=prev)
 
 
-def test_prompt_is_v3_5_and_says_so():
+def test_prompt_is_v3_6_and_says_so():
     from hive_exec.planner.prompt import PROMPT_VERSION, system_prompt
 
-    assert PROMPT_VERSION == "hive.prompt.v3.5" and "hive.prompt.v3.5" in system_prompt()
+    assert PROMPT_VERSION == "hive.prompt.v3.6" and "hive.prompt.v3.6" in system_prompt()
 
 
 def test_prompt_rules_ask_for_a_preview_and_for_changes_on_continuation():
@@ -484,7 +486,8 @@ def test_continuation_user_prompt_carries_the_previous_preview_and_points_at_the
 def test_prompt_growth_for_preview_and_carry_overs_is_budgeted():
     from hive_exec.planner.prompt import system_prompt
 
-    assert len(system_prompt()) - PROMPT_V31_CHARS < PROMPT_WS4_BUDGET + PROMPT_FIX_BUDGET + PROMPT_A8_BUDGET
+    assert len(system_prompt()) - PROMPT_V31_CHARS < (PROMPT_WS4_BUDGET + PROMPT_FIX_BUDGET + PROMPT_A8_BUDGET
+                                                    + PROMPT_B7_BUDGET)
 
 
 def test_schema_with_a_nested_optional_preview_still_fits_the_structured_output_budget():
@@ -496,8 +499,9 @@ def test_schema_with_a_nested_optional_preview_still_fits_the_structured_output_
     assert "next_stage_preview" in schema["properties"] and "next_stage_preview" not in schema["required"]
     total = (estimate_tokens(system_prompt()) + estimate_tokens(user_prompt(_preview_context()))
              + estimate_tokens(json.dumps(schema)) // 4)
-    # WS4: was 50 %; the preview rules and schema need the room. A8: 62 % for map_area + object_held (DECISIONS)
-    assert total < MAX_INPUT_TOKENS * 62 // 100
+    # WS4: was 50 %; the preview rules and schema need the room. A8: 62 % for map_area + object_held; B7: 72 %
+    # for the five autonomy skills, rule 17 and the chain example (DECISIONS)
+    assert total < MAX_INPUT_TOKENS * BUDGET_PCT // 100
 
 
 async def test_llm_proposal_with_a_preview_becomes_a_revision_with_the_preview_never_allocated(make_exec):
@@ -576,7 +580,8 @@ def test_localization_texts_no_longer_repeat_what_a_robot_observes():
 def test_prompt_growth_for_the_f6_fix_is_small():
     from hive_exec.planner.prompt import system_prompt
 
-    assert PROMPT_V32_WS4_CHARS < len(system_prompt()) <= PROMPT_V32_WS4_CHARS + PROMPT_FIX_BUDGET + PROMPT_A8_BUDGET
+    assert PROMPT_V32_WS4_CHARS < len(system_prompt()) <= (PROMPT_V32_WS4_CHARS + PROMPT_FIX_BUDGET
+                                                          + PROMPT_A8_BUDGET + PROMPT_B7_BUDGET)
 
 
 # ---------------------------------------------------------------- A8: map_area in the prompt
@@ -584,6 +589,11 @@ PROMPT_V34_CHARS = 12667  # len(system_prompt()) of hive.prompt.v3.4 at 4d0ae65 
 PROMPT_A8_MAP_BUDGET = 650  # A8 step 3: map_area catalog line, "maps arena", one example; measured +610 (DECISIONS)
 PROMPT_A8_HOLD_BUDGET = 650  # A8 step 4: object_held rule sentence and one pick-up example; measured +633 (DECISIONS)
 PROMPT_A8_BUDGET = PROMPT_A8_MAP_BUDGET + PROMPT_A8_HOLD_BUDGET
+# B7: the five autonomy skills in the catalog, their robots, rule 17 and one chain example; measured +2174 chars
+# over v3.5; prompt + schema 68.9 % of the input budget, 71.0 % with a full fleet report (DECISIONS).
+PROMPT_V35_CHARS = 13910  # len(system_prompt()) of hive.prompt.v3.5 at 035fbe6 (B7 baseline)
+PROMPT_B7_BUDGET = 2250
+BUDGET_PCT = 72  # share of MAX_INPUT_TOKENS: WS4 50, A8 62, B7 72
 
 
 def test_prompt_lists_map_area_and_who_maps_what():
@@ -609,7 +619,7 @@ def test_prompt_has_one_map_example_that_validates():
 def test_prompt_growth_for_map_area_is_budgeted():
     from hive_exec.planner.prompt import system_prompt
 
-    assert PROMPT_V34_CHARS < len(system_prompt()) <= PROMPT_V34_CHARS + PROMPT_A8_BUDGET
+    assert PROMPT_V34_CHARS < len(system_prompt()) <= PROMPT_V34_CHARS + PROMPT_A8_BUDGET + PROMPT_B7_BUDGET
 
 
 
@@ -637,7 +647,7 @@ def test_fleet_report_context_growth_is_budgeted():
     assert 0 < growth <= FLEET_REPORT_CONTEXT_BUDGET
     total = (estimate_tokens(system_prompt()) + estimate_tokens(reported)
              + estimate_tokens(json.dumps(wire.planning_schema())) // 4)
-    assert total < MAX_INPUT_TOKENS * 62 // 100
+    assert total < MAX_INPUT_TOKENS * BUDGET_PCT // 100
 
 
 def test_prompt_has_one_object_held_example_that_validates():
@@ -649,3 +659,68 @@ def test_prompt_has_one_object_held_example_that_validates():
     kinds = [t.action.kind for t in p.tasks]
     assert kinds[-1] == "pick_object" and "place_object" not in kinds
     assert "object_held" in RULES
+
+
+# ---------------------------------------------------------------- B7: the autonomy chain in the prompt
+B7_CHAIN = ["map_area", "find_object", "watch_robot", "locate_self", "observe_object", "fetch_object"]
+
+
+def test_b7_prompt_lists_the_autonomy_skills_and_who_serves_them():
+    from hive_exec.catalog import AUTONOMY_SKILLS, ROBOTS, SKILLS
+    from hive_exec.planner.prompt import _catalog_text
+
+    text = _catalog_text()
+    for k in AUTONOMY_SKILLS:
+        assert f"- {SKILLS[k].signature}: {SKILLS[k].description}" in text, k
+    lines = {ln.split(":")[0][2:]: ln for ln in text.splitlines() if ln.startswith("- ") and ": skills " in ln}
+    for rid, r in ROBOTS.items():
+        listed = set(re.search(r"skills ([a-z_,]+)", lines[rid]).group(1).split(","))
+        assert listed == set(r.skills), rid
+    assert "visual odometry; located by a peer LiDAR" in lines["camera_01"]
+    assert "tracked by a peer LiDAR" in lines["gripper_01"]
+
+
+def test_b7_rule_17_states_the_template_and_forbids_positions():
+    from hive_exec.planner.prompt import RULES
+
+    rule = RULES[RULES.index("17. "):]
+    order = [rule.index(k) for k in B7_CHAIN]
+    assert order == sorted(order) and "map_area(arena)" in rule
+    for phrase in ["object_held", "scope=full", "depending on the one before", "ready lists", "<label>_1",
+                   "Never write a position", "grab", "secure", "fetch", "no destination"]:
+        assert phrase in rule, phrase
+
+
+def test_b7_the_chain_example_validates_and_writes_no_coordinate():
+    import json as _json
+
+    from hive_exec.planner.prompt import EXAMPLES
+
+    p = _example("Find the red box and grab it")
+    assert p.disposition == "plan" and p.scope == "full"
+    assert [t.action.kind for t in p.tasks] == B7_CHAIN
+    assert [t.depends_on for t in p.tasks] == [[], ["t1"], ["t2"], ["t3"], ["t4"], ["t5"]]
+    assert p.tasks[1].action.query == "red box"
+    assert {t.action.object_id for t in p.tasks if hasattr(t.action, "object_id")} == {"red_block_1"}
+    raw = _json.dumps(next(out for cmd, _s, out in EXAMPLES if cmd.startswith("Find the red box and grab")))
+    assert not re.search(r"\d+\.\d+", raw) and "xy" not in raw and "pose" not in raw
+
+
+def test_b7_prompt_growth_is_budgeted():
+    from hive_exec.planner.prompt import system_prompt
+
+    assert PROMPT_V35_CHARS < len(system_prompt()) <= PROMPT_V35_CHARS + PROMPT_B7_BUDGET
+
+
+def test_b7_the_planning_context_names_objects_without_their_position():
+    from hive_exec.context import build_context
+    from hive_exec.contracts import Observation
+    from hive_exec.planner.prompt import user_prompt
+    from hive_exec.world import ObservedWorld, initial_robot_states
+
+    w = ObservedWorld()
+    w.accept(Observation(kind="object_seen", entity_id="red_block_1", label="red_block",
+                         attrs={"xy_map": [1.25, 2.5], "sigma": 0.1, "sources": ["camera_01"]}), "camera_01")
+    text = user_prompt(build_context(phase="initial", command="Grab the red box", robots=initial_robot_states(),
+                                     world=w))
+    assert "red_block_1" in text and "1.25" not in text and "xy_map" not in text and "sigma" not in text

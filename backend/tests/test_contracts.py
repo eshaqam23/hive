@@ -482,25 +482,24 @@ def test_rationale_is_an_optional_array_of_strings_in_the_schema():
 
 def test_robot_descriptors_state_their_sensors_and_localization():
     r = catalog.ROBOTS
-    assert r["camera_01"].sensors == ("rgb_camera",) and "camera_post" in r["camera_01"].localization
+    # B7: the camera car is an RGB-D camera with visual odometry, located by a peer LiDAR; the gripper car is
+    # tracked by a peer LiDAR (the B7 phase text, exactly).
+    assert r["camera_01"].sensors == ("rgbd_camera",)
+    assert r["camera_01"].localization == "visual odometry; located by a peer LiDAR"
     assert r["lidar_01"].sensors == ("2d_lidar",) and "lidar_post" in r["lidar_01"].localization
+    assert "synthetic" in r["lidar_01"].localization
     # what each one observes is not repeated here: it lives in observable_areas / observable_routes
     assert r["camera_01"].observable_areas == ("work_area", "pickup_zone")
     assert r["lidar_01"].observable_routes == ("pickup_corridor",)
     g = r["gripper_01"]
-    assert g.sensors == ()
-    for phrase in ["no onboard camera or LiDAR", "dead reckoning", "cannot detect obstacles",
-                   "confirm its position itself", "synthetic"]:
-        assert phrase in g.localization, phrase
-    for d in r.values():
-        assert "synthetic" in d.localization
+    assert g.sensors == () and g.localization == "tracked by a peer LiDAR"
 
 
 def test_sensors_and_localization_reach_as_dict_and_catalog_dict():
     d = catalog.ROBOTS["gripper_01"].as_dict()
     assert d["sensors"] == [] and d["localization"] == catalog.ROBOTS["gripper_01"].localization
     by_id = {x["robot_id"]: x for x in catalog.catalog_dict()["robots"]}
-    assert by_id["camera_01"]["sensors"] == ["rgb_camera"] and by_id["lidar_01"]["sensors"] == ["2d_lidar"]
+    assert by_id["camera_01"]["sensors"] == ["rgbd_camera"] and by_id["lidar_01"]["sensors"] == ["2d_lidar"]
     assert by_id["lidar_01"]["localization"]
 
 
@@ -801,3 +800,115 @@ def test_a8_object_held_goal_parses_and_is_strict():
             PlanProposal.model_validate({**plan, "mission_goals": [bad]})
     saved = json.loads((Path(catalog.__file__).parent / "schemas" / "plan_proposal.v1.json").read_text())
     assert "ObjectHeldGoal" in saved["$defs"]
+
+
+# ================================================== B7: the autonomy skills
+from hive_exec.contracts import FetchObject, FindObject, LocateSelf, ObserveObject, SkillKind, WatchRobot  # noqa: E402
+from hive_exec.fleet_report import parse_capabilities, report_ineligibility  # noqa: E402
+
+B7_TIMEOUTS = {"find_object": 300.0, "watch_robot": 120.0, "locate_self": 120.0, "observe_object": 240.0,
+               "fetch_object": 600.0}
+
+
+def test_b7_catalog_adds_five_skills_and_keeps_the_old_ones():
+    old = {"navigate_to": 240.0, "inspect_area": 60.0, "capture_image": 60.0, "scan_route": 60.0,
+           "pick_object": 300.0, "place_object": 120.0, "map_area": 480.0}
+    assert {k: catalog.SKILLS[k].timeout_s for k in old} == old
+    assert set(catalog.SKILLS) - set(old) == catalog.AUTONOMY_SKILLS == set(B7_TIMEOUTS)
+    assert {k: catalog.SKILLS[k].timeout_s for k in B7_TIMEOUTS} == B7_TIMEOUTS
+    assert all(s.timeout_s <= 600 for s in catalog.SKILLS.values())  # the envelope's frozen bound
+    assert set(typing.get_args(SkillKind)) == set(catalog.SKILLS)
+    r = catalog.ROBOTS
+    assert r["camera_01"].skills == ("inspect_area", "capture_image", "navigate_to", "find_object", "observe_object",
+                                     "locate_self")
+    assert r["lidar_01"].skills == ("scan_route", "navigate_to", "map_area", "watch_robot")
+    assert r["gripper_01"].skills == ("pick_object", "place_object", "navigate_to", "locate_self", "fetch_object")
+    assert {rid: fake_world.SKILLS[rid] for rid in r} == {rid: set(d.skills) for rid, d in r.items()}
+
+
+def test_b7_find_object_query_is_the_operators_words_normalised():
+    a = FindObject(kind="find_object", query="  Red-Box ")
+    assert a.query == "red box"
+    assert catalog.phrase_label(a.query) == "red_block" and catalog.found_object_id(a.query) == "red_block_1"
+    assert catalog.found_object_id("mystery crate") == "mystery_crate_1"
+    assert FindObject(kind="find_object", query="red_toy_car").query == "red toy car"
+
+
+@pytest.mark.parametrize("query", ["red box at 1.2 3.4", "box 7", "x=1", "", "a b c d e f g", "r" * 33, "red, box"])
+def test_b7_find_object_query_refuses_numbers_punctuation_and_long_phrases(query):
+    with pytest.raises(ValidationError):
+        FindObject(kind="find_object", query=query)
+
+
+@pytest.mark.parametrize("model,kind,fields", [
+    (FetchObject, "fetch_object", {"object_id": "red_block_1", "xy_map": [1.0, 2.0]}),
+    (ObserveObject, "observe_object", {"object_id": "red_block_1", "helper_id": "gripper_01", "x": 1.0}),
+    (WatchRobot, "watch_robot", {"robot_id": "gripper_01", "object_id": "red_block_1", "pose": {"x": 1}}),
+    (FindObject, "find_object", {"query": "red box", "object_id": "red_block_1"}),
+    (LocateSelf, "locate_self", {"xy_map": [0.0, 0.0]}),
+])
+def test_b7_no_action_carries_a_position_or_what_code_fills(model, kind, fields):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        model(kind=kind, **fields)
+
+
+def test_b7_robot_and_object_ids_are_closed():
+    with pytest.raises(ValidationError):
+        WatchRobot(kind="watch_robot", robot_id="forklift_01", object_id="red_block_1")
+    with pytest.raises(ValidationError):
+        ObserveObject(kind="observe_object", object_id="red block", helper_id="gripper_01")
+
+
+def test_b7_fake_world_serves_the_chain_with_synthetic_positions():
+    w = fake_world.FakeWorld()
+    find = {"query": "red box", "label": "red_block", "object_id": "red_block_1"}
+    assert w.precheck("camera_01", "find_object", {"query": "red box"})["code"] == "bad_params"
+    out = w.execute("camera_01", "find_object", find)
+    assert out.status == "succeeded" and out.result["synthetic"] and out.result["object_id"] == "red_block_1"
+    (seen,) = out.observations
+    assert seen["kind"] == "object_seen" and seen["entity_id"] == "red_block_1"
+    assert seen["attrs"]["xy_map"] == out.result["xy_map"] and seen["attrs"]["sources"] == ["camera_01"]
+    est = {"object_estimate": {"xy_map": out.result["xy_map"]}}
+    watch = {"robot_id": "gripper_01", "object_id": "red_block_1"}
+    assert w.precheck("lidar_01", "watch_robot", watch)["code"] == "no_object_estimate"
+    assert w.precheck("lidar_01", "watch_robot", dict(watch, robot_id="lidar_01", **est))["code"] == "bad_target"
+    assert w.execute("gripper_01", "locate_self", {}).error["code"] == "not_tracked"  # nobody watches it yet
+    assert w.execute("lidar_01", "watch_robot", dict(watch, **est)).result["tracking"] is True
+    loc = w.execute("gripper_01", "locate_self", {})
+    assert loc.status == "succeeded" and loc.result["sources"] == ["lidar_01"] and loc.result["synthetic"]
+    assert w.execute("camera_01", "locate_self", {}).result["sources"] == ["camera_01"]  # its own odometry
+    obs = w.execute("camera_01", "observe_object", {"object_id": "red_block_1", "helper_id": "gripper_01", **est})
+    assert obs.status == "succeeded" and obs.observations[0]["attrs"]["sources"] == ["camera_01", "gripper_01"]
+    fetch = w.execute("gripper_01", "fetch_object", {"object_id": "red_block_1", **est})
+    assert fetch.status == "succeeded" and fetch.result["held"] is True
+    assert w.robots["gripper_01"]["carried"] == "red_block_1" and w.objects["red_block_1"]["held_by"] == "gripper_01"
+    assert w.precheck("gripper_01", "fetch_object", {"object_id": "red_block_1", **est})["code"] == "already_holding"
+    gone = w.execute("camera_01", "find_object", find)
+    assert gone.status == "failed" and gone.error["code"] == "object_not_found"
+
+
+def test_b7_fake_world_find_gives_the_truth_object_the_executives_id():
+    w = fake_world.FakeWorld()
+    out = w.execute("camera_01", "find_object", {"query": "red box", "label": "red_block", "object_id": "red_box_7"})
+    assert out.result["object_id"] == "red_box_7" and "red_box_7" in w.objects and "red_block_1" not in w.objects
+
+
+def test_b7_fake_fleet_reports_every_skill_ready_and_narrows_nothing():
+    w = fake_world.FakeWorld()
+    for rid, desc in catalog.ROBOTS.items():
+        caps = parse_capabilities(w.status(rid)["capabilities"])
+        assert caps.problem is None and set(caps.skills) == set(desc.skills)
+        assert all(s.ready for s in caps.skills.values())
+        assert caps.ids["places"] == tuple(sorted(desc.reachable_locations))
+        assert set(caps.ids["areas"]) == set(desc.observable_areas)
+
+
+def test_b7_autonomy_skills_need_a_report():
+    class T:
+        def __init__(self, action):
+            self.action = action
+    find = T(FindObject(kind="find_object", query="red box"))
+    assert "needs a fleet report" in report_ineligibility(None, [find])
+    assert report_ineligibility(None, [T(LocateSelf(kind="locate_self"))]) is not None
+    caps = parse_capabilities(fake_world.FakeWorld.capabilities("camera_01"))
+    assert report_ineligibility(caps, [find]) is None

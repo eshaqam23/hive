@@ -1629,10 +1629,12 @@ async def test_a8_baseline_maps_the_arena_in_one_full_task(cmd):
 
 # ---------------------------------------------------------------- A8: object_held (pick up, no place)
 HOLD = "Pick up the red block."
+# B7: a fleet whose reports serve the autonomy chain gets the find -> fetch chain for these commands
+# (test_b7_autonomy.py); the A8 stories below run on a fleet that serves none (reports=False).
 
 
 async def test_a8_story_pick_up_unknown_object_stages_find_then_pick(make_exec):
-    ex = await make_exec("unknown")
+    ex = await make_exec("unknown", reports=False)
     await ex.create_mission(HOLD)
     r1 = ex.mission.revisions[-1]
     assert r1.proposal.scope == "observation_stage" and r1.validation.ok
@@ -1655,7 +1657,7 @@ async def test_a8_story_pick_up_unknown_object_stages_find_then_pick(make_exec):
 
 
 async def test_a8_story_grab_known_object_is_one_full_pick(make_exec):
-    ex = await make_exec("known")
+    ex = await make_exec("known", reports=False)
     await ex.create_mission("Grab the red block.")
     p = ex.mission.revisions[-1]
     assert p.proposal.scope == "full" and p.validation.ok
@@ -1666,7 +1668,7 @@ async def test_a8_story_grab_known_object_is_one_full_pick(make_exec):
 
 
 async def test_a8_story_pick_up_missing_object_blocks_after_the_find(make_exec):
-    ex = await make_exec("unknown", ["block_missing"])
+    ex = await make_exec("unknown", ["block_missing"], reports=False)
     await ex.create_mission(HOLD)
     await approve_latest(ex)
     assert await wait_for(ex, DONE) == "blocked"
@@ -1707,3 +1709,169 @@ def test_a8_parse_goals_hold_keeps_delivery_photos_and_asks():
 def test_a8_parse_goals_map_does_not_swallow_other_intents():
     assert parse_goals("find the duck on the map")[0][0]["kind"] == "object_located"
     assert parse_goals("Map the arena.")[0] == [{"kind": "area_mapped", "area_id": "arena"}]
+
+
+# ---------------------------------------------------------------- B7: find -> watch -> locate -> observe -> fetch
+from types import SimpleNamespace  # noqa: E402
+
+from hive_exec.contracts import Observation  # noqa: E402
+from hive_exec.executive import task_params  # noqa: E402
+from hive_exec.planner.baseline import autonomy_cast, object_phrase  # noqa: E402
+from hive_exec.shared_map import build_shared_map, map_objects  # noqa: E402
+from hive_exec.world import ObservedWorld, initial_robot_states, object_estimate  # noqa: E402
+
+GRAB = "Find the red box and grab it"
+CHAIN_SKILLS = ["map_area", "find_object", "watch_robot", "locate_self", "observe_object", "fetch_object"]
+CHAIN_ROBOTS = ["lidar_01", "camera_01", "lidar_01", "gripper_01", "camera_01", "gripper_01"]
+
+
+async def test_b7_story_find_the_red_box_and_grab_it_is_six_tasks_and_completes(make_exec):
+    ex = await make_exec("unknown")
+    await ex.create_mission(GRAB)
+    p = ex.mission.revisions[-1]
+    assert p.planner.kind == "baseline" and p.validation.ok, p.validation.findings
+    assert p.proposal.scope == "full" and [t.skill for t in p.tasks] == CHAIN_SKILLS
+    assert [t.robot_id for t in p.tasks] == CHAIN_ROBOTS
+    assert [t.depends_on for t in p.tasks] == [[], ["t1"], ["t2"], ["t3"], ["t4"], ["t5"]]
+    assert [(g.kind, g.object_query.label) for g in p.proposal.mission_goals] == [("object_held", "red_block")]
+    assert p.tasks[0].action.area_id == "arena" and p.tasks[1].action.query == "red box"
+    assert (p.tasks[2].action.robot_id, p.tasks[4].action.helper_id) == ("gripper_01", "gripper_01")
+    assert {t.action.object_id for t in p.tasks if hasattr(t.action, "object_id")} == {"red_block_1"}
+    assert "xy_map" not in p.proposal.model_dump_json() and "object_estimate" not in p.proposal.model_dump_json()
+    await approve_latest(ex)
+    assert await wait_for(ex, DONE) == "completed"
+    b = ex.world.objects["red_block_1"]
+    assert b.held_by == "gripper_01" and b.source == "gripper_01" and b.xy_map is not None
+    assert ex.robots["gripper_01"].carried_object == "red_block_1"
+    params = {a.envelope["skill"]: a.envelope["params"] for a in ex.attempts.values()}
+    assert params["find_object"] == {"query": "red box", "label": "red_block", "object_id": "red_block_1"}
+    for skill in ("watch_robot", "observe_object", "fetch_object"):
+        est = params[skill]["object_estimate"]
+        assert est["object_id"] == "red_block_1" and len(est["xy_map"]) == 2 and est["obs_id"].startswith("obs-")
+    # each envelope carries the latest position: the find's for the watch, observe_object's for the fetch
+    assert params["watch_robot"]["object_estimate"]["sigma"] == 0.10
+    assert params["fetch_object"]["object_estimate"]["sigma"] == 0.05
+    shared = build_shared_map(ex.world.latest_map(), map_objects(ex.world))
+    assert shared["available"] and [(o["id"], o["class"]) for o in shared["objects"]] == [("red_block_1", "red_block")]
+
+
+@pytest.mark.parametrize("cmd,label,query", [("Pick up the red block.", "red_block", "red block"),
+                                             ("secure the traffic cone", "traffic_cone", "traffic cone"),
+                                             ("Fetch the rubber duck", "duck", "rubber duck"),
+                                             ("grab the big red block", "red_block", "red block")])
+async def test_b7_hold_family_commands_plan_the_chain(make_exec, cmd, label, query):
+    ex = await make_exec("unknown")
+    await ex.create_mission(cmd)
+    p = ex.mission.revisions[-1]
+    assert [t.skill for t in p.tasks] == CHAIN_SKILLS and p.validation.ok, (cmd, p.validation.findings)
+    assert p.proposal.mission_goals[0].object_query.label == label and p.tasks[1].action.query == query
+
+
+async def test_b7_find_alone_and_deliveries_keep_their_plans(make_exec):
+    ex = await make_exec("unknown")
+    await ex.create_mission("Find the red box.")
+    assert [t.skill for t in ex.mission.revisions[-1].tasks] == ["inspect_area"]
+    ex = await make_exec("unknown")
+    await ex.create_mission("Fetch the red block to the drop-off zone.")
+    p = ex.mission.revisions[-1]
+    assert p.proposal.mission_goals[0].kind == "object_at" and "fetch_object" not in [t.skill for t in p.tasks]
+
+
+async def test_b7_without_reports_the_hold_plan_is_the_a8_one(make_exec):
+    ex = await make_exec("unknown", reports=False)
+    await ex.create_mission(GRAB)
+    assert not set(CHAIN_SKILLS[1:]) & {t.skill for t in ex.mission.revisions[-1].tasks}
+
+
+async def test_b7_a_find_that_finds_nothing_never_moves_the_gripper(make_exec):
+    ex = await make_exec("unknown", ["block_missing"])
+    await ex.create_mission(GRAB)
+    await approve_latest(ex)
+    await wait_for(ex, {"awaiting_approval", "recovering"} | DONE)
+    find = ex.mission.tasks["1:t2"]
+    assert find.state == "failed" and find.error["code"] == "object_not_found"
+    assert ex.mission.tasks["1:t3"].state != "succeeded"
+    assert not any(a.robot_id == "gripper_01" for a in ex.attempts.values())
+
+
+def test_b7_world_object_seen_with_xy_creates_and_updates_the_entity():
+    w = ObservedWorld()
+    seen = dict(kind="object_seen", entity_id="red_block_1", label="red_block")
+    w.accept(Observation(**seen, attrs={"xy_map": [1.0, 2.0], "sigma": 0.1, "sources": ["camera_01"], "stamp": 12.5}),
+             "camera_01")
+    b = w.objects["red_block_1"]
+    assert (b.xy_map, b.sigma, b.sources, b.stamp) == ([1.0, 2.0], 0.1, ["camera_01"], 12.5)
+    w.accept(Observation(**seen, attrs={"xy_map": [1.2, 2.1], "sigma": 0.05}), "camera_01")
+    assert w.objects["red_block_1"].xy_map == [1.2, 2.1] and w.objects["red_block_1"].stamp is None
+    for attrs in ({}, {"xy_map": ["a", 2]}, {"xy_map": [float("nan"), 1.0]}, {"xy_map": [1, 2, 3]}):
+        w.accept(Observation(**seen, attrs=attrs), "camera_01")  # no or a malformed position keeps the last one
+        assert w.objects["red_block_1"].xy_map == [1.2, 2.1], attrs
+    est = object_estimate(w.objects["red_block_1"])
+    assert est["xy_map"] == [1.2, 2.1] and est["sigma"] == 0.05 and est["label"] == "red_block"
+    w.set_possession("red_block_1", "gripper_01", None, "gripper_01", "a1")  # fetched where it was: kept
+    assert w.objects["red_block_1"].xy_map == [1.2, 2.1]
+    w.set_possession("red_block_1", "gripper_01", "dropoff_zone", "gripper_01", "a2")  # carried away: dropped
+    assert w.objects["red_block_1"].xy_map is None and object_estimate(w.objects["red_block_1"]) is None
+
+
+def test_b7_code_fills_the_params_the_planner_never_writes():
+    from hive_exec.contracts import FetchObject, FindObject
+
+    w = ObservedWorld()
+    find = FindObject(kind="find_object", query="red box")
+    assert task_params(find, w) == {"query": "red box", "label": "red_block", "object_id": "red_block_1"}
+    fetch = FetchObject(kind="fetch_object", object_id="red_block_1")
+    assert task_params(fetch, w) == {"object_id": "red_block_1", "object_estimate": None}
+    w.accept(Observation(kind="object_seen", entity_id="red_block_1", label="red_block",
+                         attrs={"xy_map": [2.8, 1.8], "sigma": 0.05}), "camera_01")
+    assert task_params(fetch, w)["object_estimate"]["xy_map"] == [2.8, 1.8]
+
+
+def test_b7_context_never_carries_an_object_position():
+    w = ObservedWorld()
+    w.accept(Observation(kind="object_seen", entity_id="red_block_1", label="red_block",
+                         attrs={"xy_map": [1.5, 2.25], "sigma": 0.1}), "camera_01")
+    text = build_context(phase="initial", command="grab it", robots=initial_robot_states(), world=w).to_json()
+    assert "red_block_1" in text and "xy_map" not in text and "2.25" not in text and "sigma" not in text
+
+
+async def test_b7_fetch_without_a_position_is_not_dispatched(make_exec):
+    ex = await make_exec("known")  # the prior survey has red_block_1 without a map position
+    from hive_exec.contracts import FetchObject
+
+    task = SimpleNamespace(robot_id="gripper_01", action=FetchObject(kind="fetch_object", object_id="red_block_1"))
+    plan = SimpleNamespace(tasks=[], revision=1)
+    assert ex._precheck(SimpleNamespace(tasks={}), plan, task) == "red_block_1 has no observed map position"
+
+
+async def test_b7_a_fetch_result_naming_another_object_records_no_possession(make_exec):
+    from hive_exec.contracts import TaskEvent
+
+    ex = await make_exec("unknown")
+    att = SimpleNamespace(effects_applied=False, robot_id="gripper_01", attempt_id="1.t6.a1",
+                          envelope={"skill": "fetch_object", "params": {"object_id": "red_block_1"}})
+    ev = TaskEvent(event_id="e1", run_id=ex.run_id, attempt_id="1.t6.a1", robot_id="gripper_01", seq=1,
+                   status="succeeded", result={"object_id": "blue_block_1", "held": True})
+    ex._apply_effects(att, ev)
+    assert ex.robots["gripper_01"].carried_object is None and "red_block_1" not in ex.world.objects
+    assert any("possession not recorded" in e["message"] for e in ex.timeline)
+
+
+def test_b7_cast_needs_both_skills_of_each_role_ready():
+    rows = [{"robot_id": "camera_01", "available": True,
+             "ready": "find_object inspect_area(work_area) locate_self observe_object"},
+            {"robot_id": "gripper_01", "available": True, "ready": "fetch_object locate_self pick_object"},
+            {"robot_id": "lidar_01", "available": True, "ready": "map_area(arena) watch_robot"}]
+    assert autonomy_cast(rows) == {"mapper": "lidar_01", "observer": "camera_01", "carrier": "gripper_01"}
+    assert autonomy_cast([dict(r, ready="map_area(arena)") if r["robot_id"] == "lidar_01" else r
+                          for r in rows]) is None
+    assert autonomy_cast([dict(r, available=False) if r["robot_id"] == "gripper_01" else r for r in rows]) is None
+    assert autonomy_cast([{k: v for k, v in r.items() if k != "ready"} for r in rows]) is None  # no reports
+
+
+@pytest.mark.parametrize("text,label,phrase", [("Find the red box and grab it", "red_block", "red box"),
+                                               ("grab the big red block", "red_block", "red block"),
+                                               ("pick it up. the toy duck", "duck", "toy duck"),
+                                               ("secure it", "duck", "duck")])
+def test_b7_object_phrase_keeps_the_operators_words_when_they_name_the_goal(text, label, phrase):
+    assert object_phrase(text, label) == phrase

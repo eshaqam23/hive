@@ -56,9 +56,18 @@ async def make_exec():
     from hive_exec.gateway.fake import FakeGateway
     from hive_exec.planner.baseline import BaselinePlanner
 
+    class ReportlessFakeGateway(FakeGateway):
+        """B7: the in-process fake fleet without its capabilities blocks: a fleet that serves no autonomy skill,
+        so the catalog-only (A8) plans stay covered."""
+
+        async def status(self):
+            return {rid: {k: v for k, v in st.items() if k != "capabilities"}
+                    for rid, st in (await super().status()).items()}
+
     async def factory(scenario: str = "unknown", faults: Optional[list[str]] = None,
-                      planners: Optional[dict] = None, time_scale: float = 0.005) -> Executive:
-        ex = Executive(FakeGateway(time_scale=time_scale), planners or {"baseline": BaselinePlanner()},
+                      planners: Optional[dict] = None, time_scale: float = 0.005, reports: bool = True) -> Executive:
+        gateway = (FakeGateway if reports else ReportlessFakeGateway)(time_scale=time_scale)
+        ex = Executive(gateway, planners or {"baseline": BaselinePlanner()},
                        default_planner="baseline" if not planners else next(iter(planners)))
         await ex.gateway.start(ex.handle_event)
         await ex.reset(scenario, faults)

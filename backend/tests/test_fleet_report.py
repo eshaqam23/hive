@@ -1,8 +1,8 @@
 """A8 step 5: the optional fleet report on a FleetControl status reply.
 
 Labels, reset refusals, battery_unmeasured, location_unknown and capability narrowing, against a stub
-FleetControl behind the real SynapseGateway (tests/fleet_stub.py). The fake fleets send no report, and
-nothing changes for them.
+FleetControl behind the real SynapseGateway (tests/fleet_stub.py). The fake fleets send no fleet block; since
+B7 each fake robot reports every skill it serves ready with all of its ids, which narrows nothing.
 """
 
 import asyncio
@@ -71,7 +71,12 @@ def test_fake_fleets_without_a_report_are_unchanged(make):
         for r in s["robots"]:
             assert isinstance(r["state"]["battery_pct"], (int, float))
             assert r["state"]["location_id"] == ROBOTS[r["robot_id"]].start_location or s["sim"]["world"] == "random"
-            assert r["state"]["capabilities"] is None
+            if isinstance(gw, StubFleetGateway):
+                assert r["state"]["capabilities"] is None
+            else:  # B7: the in-process fake serves every catalog skill of the robot ready (narrows nothing)
+                served = r["state"]["capabilities"]["skills"]
+                assert set(served) == set(ROBOTS[r["robot_id"]].skills)
+                assert all(v["ready"] for v in served.values())
     if isinstance(gw, StubFleetGateway):
         assert gw.sent("reset")[-1]["world"] == "random" and gw.sent("reset")[-1]["seed"] == 7
         assert gw.sent("inject_fault") == [{"fault": FAULT}]
@@ -349,5 +354,7 @@ async def test_fake_fleet_mission_planning_is_unchanged(make_exec):
     ex = await make_exec("known")
     await ex.create_mission("Bring the red block to the drop-off zone.")
     assert await wait_for(ex, {"awaiting_approval"}) == "awaiting_approval"
-    assert all(r.capabilities is None for r in ex.robots.values())
+    # B7: the fake fleet's report lists every catalog skill and id of each robot, so it narrows nothing.
+    for rid, r in ex.robots.items():
+        assert set(r.capabilities.skills) == set(ROBOTS[rid].skills) and not r.capabilities.problem
     assert ex.mission.revisions[-1].validation.ok
