@@ -23,7 +23,8 @@ from typing import Any, Callable, Optional
 
 from .agent_commands import describe_command, write_command
 from .allocator import Allocator, CapabilityAllocator
-from .catalog import BATTERY_RESERVE_PCT, LOCATIONS, ROBOTS, SKILLS, area_contains, catalog_dict, route_between
+from .catalog import (BATTERY_RESERVE_PCT, LOCATIONS, ROBOTS, SKILLS, area_contains, catalog_dict, found_object_id,
+                      phrase_label, route_between)
 from .context import ContextBudgetExceeded, build_context
 from .fleet_report import is_agent, measured_battery, parse_capabilities
 from .contracts import (
@@ -46,7 +47,22 @@ from .planner.base import Planner, PlannerError
 from .planner.preview import compute_preview_diff
 from .shared_map import map_evidence
 from .validator import ValidationResult, validate, validate_preview
-from .world import ObservedWorld, RobotState, initial_robot_states
+from .world import ObservedWorld, RobotState, initial_robot_states, object_estimate
+
+# B7: skills whose envelope gets the object's latest map estimate from the observed world (params.object_estimate).
+OBJECT_POSITION_SKILLS = ("watch_robot", "observe_object", "fetch_object")
+
+
+def task_params(action, world: ObservedWorld) -> dict:
+    """The envelope params of a task: the action's own fields, plus (B7) what code knows and the planner never
+    writes. find_object gets the label and object id its find carries (catalog.found_object_id); watch_robot,
+    observe_object and fetch_object get the object's latest map estimate (world.object_estimate)."""
+    params = action.model_dump(exclude={"kind"}, exclude_none=True)
+    if action.kind == "find_object":
+        params.update(label=phrase_label(action.query), object_id=found_object_id(action.query))
+    elif action.kind in OBJECT_POSITION_SKILLS:
+        params["object_estimate"] = object_estimate(world.objects.get(action.object_id))
+    return params
 
 log = logging.getLogger(__name__)
 
@@ -1121,6 +1137,14 @@ class Executive:
                 return f"{task.robot_id} already holds {r.carried_object}"
         if a.kind == "place_object" and r.carried_object != a.object_id:
             return f"{task.robot_id} does not hold {a.object_id}"
+        if a.kind in OBJECT_POSITION_SKILLS:
+            b = self.world.objects.get(a.object_id)
+            if b is None or b.xy_map is None:
+                return f"{a.object_id} has no observed map position"
+            if a.kind == "fetch_object" and b.held_by:
+                return f"{a.object_id} is already held by {b.held_by}"
+        if a.kind == "fetch_object" and r.carried_object:
+            return f"{task.robot_id} already holds {r.carried_object}"
         return None
 
     async def _tick(self) -> None:
@@ -1146,7 +1170,7 @@ class Executive:
                 await self._on_task_failure(m, rt, "failed")
                 return
             attempt_id = f"{plan.revision}.{task.task_id}.a{len(rt.attempt_ids) + 1}-{uuid.uuid4().hex[:4]}"
-            params = task.action.model_dump(exclude={"kind"}, exclude_none=True)
+            params = task_params(task.action, self.world)
             env = TaskEnvelope(run_id=self.run_id, mission_id=m.mission_id, revision=plan.revision,
                                task_id=task.task_id, attempt_id=attempt_id, robot_id=task.robot_id,
                                skill=task.skill, params=params, timeout_s=SKILLS[task.skill].timeout_s)
@@ -1349,6 +1373,18 @@ class Executive:
             robot.carried_object = res["object_id"]
             self.world.set_possession(res["object_id"], robot.robot_id, robot.location_id, robot.robot_id, att.attempt_id)
             self.log("effect", f"Possession confirmed: {robot.robot_id} holds {res['object_id']}.")
+        elif skill == "fetch_object" and res.get("held"):
+            # B7: as pick_object, for the object the task named (a result that names another one is not trusted).
+            oid = params["object_id"]
+            if res.get("object_id") not in (None, oid):
+                self.log("effect", f"Fetch result from {robot.robot_id} names {res.get('object_id')}, not {oid}; "
+                                   "possession not recorded.")
+                return
+            if res.get("location_id") in LOCATIONS:
+                robot.location_id = res["location_id"]
+            robot.carried_object = oid
+            self.world.set_possession(oid, robot.robot_id, robot.location_id, robot.robot_id, att.attempt_id)
+            self.log("effect", f"Possession confirmed: {robot.robot_id} holds {oid}.")
         elif skill == "place_object" and res.get("released"):
             robot.carried_object = None
             self.world.set_possession(res["object_id"], None, res["location_id"], robot.robot_id, att.attempt_id)

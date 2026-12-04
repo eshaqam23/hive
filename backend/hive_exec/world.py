@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import math
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -52,6 +53,50 @@ class ObjectBelief:
     observed_at: float
     fresh_until: float
     evidence: list[str] = field(default_factory=list)
+    # B7: the latest map position an object_seen reported (attrs.xy_map), never from a planner. The Executive fills
+    # it into the params of watch_robot, observe_object and fetch_object; None = no position observed.
+    xy_map: Optional[list[float]] = None
+    sigma: Optional[float] = None  # metres, as the robot reported it
+    sources: list[str] = field(default_factory=list)  # what measured it, as the robot reported it
+    stamp: Optional[float] = None  # the measurement's own time, as the robot reported it
+    xy_at: Optional[float] = None  # backend time the position was accepted
+    xy_obs_id: Optional[str] = None  # the observation record that carried it
+
+
+SOURCE_MAX = 8
+SOURCE_MAX_CHARS = 64
+
+
+def map_estimate(attrs: dict) -> Optional[dict]:
+    """B7: the map position an object_seen carries, or None when attrs.xy_map is absent or not two finite numbers.
+
+    attrs.xy_map = [x, y] in metres in the shared map's frame; optional sigma (finite, >= 0, metres), sources (a list
+    of strings, bounded) and stamp (finite). A malformed optional field is dropped, never guessed."""
+    xy = attrs.get("xy_map")
+    if not (isinstance(xy, (list, tuple)) and len(xy) == 2 and all(_finite(v) for v in xy)):
+        return None
+    sigma = attrs.get("sigma")
+    sources = attrs.get("sources")
+    stamp = attrs.get("stamp")
+    return {
+        "xy_map": [float(xy[0]), float(xy[1])],
+        "sigma": float(sigma) if _finite(sigma) and sigma >= 0 else None,
+        "sources": [s[:SOURCE_MAX_CHARS] for s in sources if isinstance(s, str)][:SOURCE_MAX]
+        if isinstance(sources, list) else [],
+        "stamp": float(stamp) if _finite(stamp) else None,
+    }
+
+
+def _finite(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def object_estimate(b: Optional[ObjectBelief]) -> Optional[dict]:
+    """B7: what the Executive puts in an envelope's params.object_estimate (None when no position is known)."""
+    if b is None or b.xy_map is None:
+        return None
+    return {"object_id": b.object_id, "label": b.label, "xy_map": list(b.xy_map), "sigma": b.sigma,
+            "sources": list(b.sources), "stamp": b.stamp, "obs_id": b.xy_obs_id}
 
 
 @dataclass
@@ -118,12 +163,23 @@ class ObservedWorld:
         self.reports.append(rec)
         if obs.kind == "object_seen":
             prev = self.objects.get(obs.entity_id)
-            self.objects[obs.entity_id] = ObjectBelief(
+            belief = ObjectBelief(
                 object_id=obs.entity_id, label=obs.label or (prev.label if prev else "unknown"),
                 location_id=obs.location_id, held_by=obs.attrs.get("held_by"), source=source,
                 observed_at=now, fresh_until=rec.fresh_until,
                 evidence=((prev.evidence if prev else []) + [rec.obs_id])[-8:],
             )
+            est = map_estimate(obs.attrs)
+            if est is not None:  # B7: a new position replaces the old one
+                belief.xy_map, belief.sigma, belief.sources, belief.stamp = (
+                    est["xy_map"], est["sigma"], est["sources"], est["stamp"])
+                belief.xy_at, belief.xy_obs_id = now, rec.obs_id
+            elif prev is not None and prev.xy_map is not None and prev.location_id == obs.location_id:
+                # A sighting without a position (inspect_area) keeps the last one while the place is the same.
+                belief.xy_map, belief.sigma, belief.sources, belief.stamp = (
+                    prev.xy_map, prev.sigma, prev.sources, prev.stamp)
+                belief.xy_at, belief.xy_obs_id = prev.xy_at, prev.xy_obs_id
+            self.objects[obs.entity_id] = belief
             if obs.area_id and obs.label:
                 self.absences.pop((obs.area_id, obs.label), None)
         elif obs.kind == "object_absent":
@@ -164,10 +220,15 @@ class ObservedWorld:
         now = self.clock()
         prev = self.objects.get(object_id)
         label = prev.label if prev else object_id.rsplit("_", 1)[0]
-        self.objects[object_id] = ObjectBelief(
+        belief = ObjectBelief(
             object_id, label, location_id, robot_id, source, now, now + OBSERVATION_FRESH_S,
             ((prev.evidence if prev else []) + [evidence])[-8:],
         )
+        if prev is not None and prev.xy_map is not None and prev.location_id == location_id:
+            # B7: a pick or fetch where the object was keeps its last map position; a move to another place drops it.
+            belief.xy_map, belief.sigma, belief.sources, belief.stamp = prev.xy_map, prev.sigma, prev.sources, prev.stamp
+            belief.xy_at, belief.xy_obs_id = prev.xy_at, prev.xy_obs_id
+        self.objects[object_id] = belief
         self.version += 1
 
     # ------------------------------------------------------------- queries

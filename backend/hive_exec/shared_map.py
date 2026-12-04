@@ -29,7 +29,7 @@ import yaml
 from .catalog import ROBOTS
 from .fleet_report import is_agent
 from .sim.fake_world import sim_map_root
-from .world import MapRecord
+from .world import MapRecord, ObservedWorld
 
 SCHEMA = "hive.shared-map.v0"
 NO_MAP = "no map reported in this run"
@@ -56,13 +56,31 @@ def map_evidence(fleet: Optional[dict]) -> str:
     return "simulated"
 
 
-def build_shared_map(rec: Optional[MapRecord]) -> dict:
+def map_objects(world: Optional[ObservedWorld]) -> list[dict]:
+    """B7: the contract's objects: every belief with a map position an object_seen reported (world.ObjectBelief
+    xy_map), drawn at that position with its reported sigma as an isotropic covariance (null when none)."""
+    if world is None:
+        return []
+    now = world.clock()
+    out = []
+    for b in sorted(world.objects.values(), key=lambda b: b.object_id):
+        if b.xy_map is None:
+            continue
+        out.append({"id": b.object_id, "class": b.label,
+                    "pose": {"x": b.xy_map[0], "y": b.xy_map[1], "theta": 0.0},
+                    "covariance": None if b.sigma is None else [[b.sigma ** 2, 0.0], [0.0, b.sigma ** 2]],
+                    "sources": list(b.sources),
+                    "age_s": None if b.xy_at is None else round(max(0.0, now - b.xy_at), 1)})
+    return out
+
+
+def build_shared_map(rec: Optional[MapRecord], objects: Optional[list[dict]] = None) -> dict:
     """The shared map for the latest map record, or why there is none. Blocking file I/O: call it off the
-    event loop (api.py uses asyncio.to_thread)."""
+    event loop (api.py uses asyncio.to_thread). B7: ``objects`` is map_objects(world), taken on the loop."""
     if rec is None:
         return unavailable(NO_MAP)
     try:
-        return _build(rec)
+        return dict(_build(rec), objects=list(objects or []))
     except MapUnavailable as e:
         return unavailable(str(e))
     except OSError as e:  # never echo the absolute path an OSError carries

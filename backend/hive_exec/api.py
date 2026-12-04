@@ -22,7 +22,7 @@ from .contracts import plan_proposal_json_schema
 from .executive import ExecError, Executive
 from .gateway.base import RobotGateway
 from .health import exec_health, not_ready_reason
-from .shared_map import build_shared_map
+from .shared_map import build_shared_map, map_objects
 from .planner.baseline import BaselinePlanner
 from .llm import api as llm_api
 from .llm.router import Router
@@ -182,7 +182,8 @@ def create_app(settings: Optional[ExecSettings] = None, gateway: Optional[RobotG
     @app.get("/api/exec/map")
     async def shared_map():
         # A8: the run's latest map record (a reset starts a new world, so no record); file I/O off the loop.
-        return await asyncio.to_thread(build_shared_map, ex.world.latest_map())
+        # B7: objects with a reported map position are drawn on it (taken here, on the loop).
+        return await asyncio.to_thread(build_shared_map, ex.world.latest_map(), map_objects(ex.world))
 
     @app.get("/api/exec/state")
     async def state():
