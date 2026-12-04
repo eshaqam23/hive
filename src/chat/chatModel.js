@@ -146,6 +146,17 @@ export function describeWhat(action, catalog) {
       return `Pick up ${objectName(action)}`;
     case "place_object":
       return `Place ${objectName(action)} at ${locationLabel(action.location_id, catalog)}`;
+    // B7: the autonomy chain. Positions never appear here: the plan names objects by id only.
+    case "find_object":
+      return `Find ${action.query || "object"} in the arena`;
+    case "watch_robot":
+      return `Track ${plain(action.robot_id)} near ${objectName(action)}`;
+    case "locate_self":
+      return "Locate itself on the map";
+    case "observe_object":
+      return `Re-observe ${objectName(action)} beside ${plain(action.helper_id)}`;
+    case "fetch_object":
+      return `Fetch ${objectName(action)}`;
     default:
       return plain(action.kind);
   }

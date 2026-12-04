@@ -205,7 +205,8 @@ function MapCanvas({ map, rows, layers, view, size, image, compact }) {
           const [sx, sy] = at(obj.pose.x, obj.pose.y);
           const e = Array.isArray(obj.covariance) ? ellipse(obj.covariance, view.scale) : null;
           return (
-            <g key={obj.id}>
+            <g data-testid={`object-marker-${obj.id}`} key={obj.id}>
+              <title>{`${obj.class} (${obj.id})${obj.sources?.length ? ` · seen by ${obj.sources.join(", ")}` : ""}`}</title>
               {e && <ellipse cx={sx} cy={sy} fill="none" rx={e.rx} ry={e.ry} stroke="var(--color-ink)" strokeDasharray="3 3" transform={`rotate(${e.angle} ${sx} ${sy})`} />}
               <circle cx={sx} cy={sy} fill="var(--color-ink)" r={4} stroke="var(--map-bg)" strokeWidth={1.5} />
               {!compact && (

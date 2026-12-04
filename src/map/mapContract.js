@@ -1,6 +1,6 @@
 // The shared perception map the Executive serves at GET /api/exec/map, schema hive.shared-map.v0.
-// Since A8 the route serves the run's latest map_area map (occupancy only, with provenance); fused shared
-// perception is not built yet. This file is the contract the map UI is drawn against, so the real map just
+// Since A8 the route serves the run's latest map_area map (occupancy, with provenance); since B7 it also
+// serves the objects whose map position the Executive's world holds. Fused shared perception is not built yet. This file is the contract the map UI is drawn against, so the real map just
 // plugs in. docs/shared-map-contract.md says the same.
 //
 // Frames and units: everything is in the map frame ("map"), metres and radians, x right / y up,
@@ -137,6 +137,8 @@ export function knownFraction(grid) {
 }
 
 const list = (value) => (Array.isArray(value) ? value : []);
+/* B7: the Executive now serves objects; one without a finite map position is dropped, never drawn at 0,0. */
+const placed = (obj) => !!obj && typeof obj.id === "string" && Number.isFinite(obj?.pose?.x) && Number.isFinite(obj?.pose?.y);
 const EVIDENCE = ["simulated", "emulated", "real"];
 
 /* Fail-safe: an evidence this UI does not know reads as simulated, never as real. */
@@ -169,7 +171,7 @@ export function parseSharedMap(raw) {
     schema: SCHEMA,
     occupancy: occupancy && { ...occupancy, origin: { x: 0, y: 0, theta: 0, ...occupancy.origin } },
     robots: list(raw.robots),
-    objects: list(raw.objects),
+    objects: list(raw.objects).filter(placed),
     regions: list(raw.regions),
     scans: list(raw.scans),
     known_fraction: Number.isFinite(raw.known_fraction) ? raw.known_fraction : knownFraction(occupancy),

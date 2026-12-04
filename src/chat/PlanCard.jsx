@@ -68,7 +68,10 @@ export function Legend() {
 
 /* ------------------------------------------------------------------ edit draft */
 
-const FIELD_LABEL = { location_id: "location", area_id: "area", route_id: "route", object_query: "object", object_id: "object id" };
+const FIELD_LABEL = {
+  location_id: "location", area_id: "area", route_id: "route", object_query: "object", object_id: "object id",
+  query: "query", robot_id: "robot", helper_id: "helper", // B7
+};
 
 // Object labels are open vocabulary, so the object picker offers, in this order and once each:
 // the task's own label and the draft's (the order stays put while editing), labels this
@@ -103,6 +106,8 @@ function fieldOptions(field, catalog) {
   if (field === "location_id") return locs.map((l) => ({ value: l.location_id, label: l.label }));
   if (field === "area_id") return locs.filter((l) => l.kind === "area" || l.kind === "zone").map((l) => ({ value: l.location_id, label: l.label }));
   if (field === "route_id") return [{ value: "", label: "(none)" }, ...(catalog?.routes || []).map((r) => ({ value: r.route_id, label: r.route_id.replaceAll("_", " ") }))];
+  // B7: watch_robot's robot and observe_object's helper are fleet robots
+  if (field === "robot_id" || field === "helper_id") return (catalog?.robots || []).map((r) => ({ value: r.robot_id, label: r.robot_id }));
   return null;
 }
 
