@@ -104,9 +104,9 @@ From `catalog.py`. Durations are synthetic fake-fleet values, not measurements.
 
 | robot_id     | preset         | skills |
 |--------------|----------------|--------|
-| `camera_01`  | `cameraRcCar`  | `inspect_area`, `capture_image`, `navigate_to` |
-| `lidar_01`   | `lidarRcCar`   | `scan_route`, `navigate_to`, `map_area` |
-| `gripper_01` | `gripperRcCar` | `pick_object`, `place_object`, `navigate_to` |
+| `camera_01`  | `cameraRcCar`  | `inspect_area`, `capture_image`, `navigate_to`, `find_object`, `observe_object`, `locate_self` (B7) |
+| `lidar_01`   | `lidarRcCar`   | `scan_route`, `navigate_to`, `map_area`, `watch_robot` (B7) |
+| `gripper_01` | `gripperRcCar` | `pick_object`, `place_object`, `navigate_to`, `locate_self`, `fetch_object` (B7) |
 
 | skill           | params | effect is committed when | duration (s) |
 |-----------------|--------|--------------------------|--------------|
@@ -117,6 +117,11 @@ From `catalog.py`. Durations are synthetic fake-fleet values, not measurements.
 | `pick_object`   | `object_id` | gripper confirms object held | 3 |
 | `place_object`  | `object_id`, `location_id` | gripper confirms release at `location_id` | 2 |
 | `map_area`      | `area_id` (`"arena"`, the only map area) | robot reports a saved map with coverage ≥ target | 6 |
+| `find_object`   | `query`, + `label`, `object_id` (B7, filled by the Executive) | object seen with a map position | 8 |
+| `watch_robot`   | `robot_id`, `object_id`, + `object_estimate` (B7) | robot reports the watched robot tracked | 3 |
+| `locate_self`   | none (B7) | robot reports its map pose | 2 |
+| `observe_object`| `object_id`, `helper_id`, + `object_estimate` (B7) | object seen with a fresh map position | 4 |
+| `fetch_object`  | `object_id`, + `object_estimate` (B7) | gripper confirms object held | 6 |
 
 Moving between `pickup_zone` and `dropoff_zone` needs `route_id = "pickup_corridor"` and a fresh
 observation that the corridor is clear; the validator checks that before a plan can be approved.
@@ -210,7 +215,57 @@ observation. An `area_mapped` entry in `observations_json` wins; otherwise the E
 
 The `object_held` goal ("pick up the red block" with no drop-off) adds no skill and nothing an agent
 sees: the plan ends at `pick_object`, and the goal is satisfied by the possession record from a
-succeeded `pick_object` with `held: true`.
+succeeded `pick_object` with `held: true`. When the fleet reports serve the autonomy chain (below), the plan
+ends at `fetch_object` instead, and its `held: true` result is the possession record.
+
+### The autonomy chain (B7)
+
+"Find the red box and grab it" (or pick up / grab / grip / secure / fetch an object, with no destination)
+is planned, when the robots' fleet reports serve every skill below ready, as six tasks, each depending on
+the one before:
+
+`map_area(arena)` (lidar_01) -> `find_object(query)` (camera_01) -> `watch_robot(robot_id=gripper_01,
+object_id)` (lidar_01) -> `locate_self()` (gripper_01) -> `observe_object(object_id, helper_id=gripper_01)`
+(camera_01) -> `fetch_object(object_id)` (gripper_01).
+
+The object's map position travels through the Executive's world model, never through the planner model.
+The planner names objects by id only; the Executive's code fills what the agent needs into `params`:
+
+| skill | params the plan writes | params the Executive adds |
+|-------|------------------------|---------------------------|
+| `find_object` | `query` (the operator's words, lower-case letters and spaces, at most 6 words) | `label` (the query as an object label: "red box" -> `red_block`) and `object_id` (`<label>_1`) |
+| `watch_robot` | `robot_id`, `object_id` | `object_estimate` |
+| `locate_self` | (none) | (none) |
+| `observe_object` | `object_id`, `helper_id` | `object_estimate` |
+| `fetch_object` | `object_id` | `object_estimate` |
+
+`object_estimate` is the object's latest map position as the world holds it at dispatch:
+`{"object_id", "label", "xy_map": [x, y], "sigma", "sources", "stamp", "obs_id"}` (metres, map frame;
+`sigma`, `sources` and `stamp` may be null). The Executive does not dispatch a position skill for an
+object without one ("<id> has no observed map position").
+
+Results and observations (new keys; no existing key changes):
+
+- `find_object` succeeds with one `object_seen` observation for `object_id` whose `attrs` carry
+  `xy_map` (two finite numbers), and may carry `sigma` (>= 0), `sources` (robot ids, at most 8) and
+  `stamp`. That observation creates or updates the object entity with its map position. An
+  `object_seen` with a malformed or missing `xy_map` keeps the position the world holds while the
+  object's `location_id` is unchanged; a new `location_id` drops it. Result: `object_id`, `found`, `xy_map`.
+  Nothing found: `failed` with `object_not_found`.
+- `watch_robot` result: `robot_id`, `tracking`, `xy_map` (the watched robot's).
+- `locate_self` result: `located`, `xy_map`, `yaw`, `sigma`, `sources` (who located it).
+- `observe_object` succeeds with an `object_seen` update for `object_id` (same `attrs` as above). Result:
+  `object_id`, `helper_id`, `xy_map`, `helper_xy_map`.
+- `fetch_object` result: `object_id`, `held` (true on success), `location_id`, `xy_map`. A succeeded
+  `fetch_object` with `held: true` is the possession record, as `pick_object` is today; a result whose
+  `object_id` names another object records nothing.
+
+Timeouts (`timeout_s`, at least the agent's elapsed bound for the skill; hive-agent B8 checks this):
+`find_object` 300, `watch_robot` 120, `locate_self` 120, `observe_object` 240, `fetch_object` 600.
+
+**A fleet report is required.** The catalog lists the five skills, but the allocator offers one only to
+a robot whose fleet report (`capabilities`, below) lists it ready. A robot without a report never gets
+one ("needs a fleet report that serves it ready (none reported)").
 The Executive takes effects only from accepted results. Feedback never changes the world model.
 
 ## Cancel
@@ -298,7 +353,9 @@ A ROS goal rejection carries no reason, so the bridge asks `/hive/fleet_control`
 ## Fleet report (optional, A8)
 
 A `/hive/fleet_control` `status` reply is `{"robots": {<robot_id>: {...}}, ...}`. An agent fleet may add
-the fields below; every one is optional. The fake fleet sends none of them, and nothing changes for it.
+the fields below; every one is optional. The fake fleet sends no `fleet` block; since B7 each fake robot
+sends `capabilities` with every skill it serves ready and all of its catalog ids, which narrows nothing.
+The autonomy skills (B7) need a report that serves them ready.
 `backend/hive_exec/fleet_report.py` parses them.
 
 ```jsonc
@@ -382,7 +439,16 @@ plus rosbridge on `127.0.0.1:9090`. It always uses `ROS_DOMAIN_ID=77` with
   coverage, `COVERAGE_INCOMPLETE` with the partial map).
 - **`map_area`** (A8) writes a small synthetic map pair, labelled synthetic, under
   `runs/sim_maps/<run_id>/` in the Hive repo and reports its coverage (0.95 when complete) with its `map_ref`.
-- **No fleet report**: its robots are tagged SIM.
+- **No `fleet` block**: its robots are tagged SIM. Each robot's status carries `capabilities`
+  (B7): every skill it serves, ready, with all of its catalog ids.
+- **The autonomy chain** (B7): `find_object` matches the truth object by the Executive's `label` and
+  gives it the Executive's `object_id`; positions are synthetic place coordinates (pickup_zone 2.8, 1.8;
+  dropoff_zone 0.7, 2.2; camera_post 3.4, 0.5; lidar_post 1.9, 0.4; work_area 2.3, 1.3), sigma 0.10
+  from find, 0.05 from observe / locate. `locate_self` succeeds for camera_01 (its own odometry) and
+  for a robot a `watch_robot` is tracking (`not_tracked` otherwise). Every result carries
+  `"synthetic": true`. Prechecks: `bad_params`, `bad_target` (watch or help itself, or an unknown
+  robot), `already_holding`, `no_object_estimate`. Failures: `object_not_found`, `id_in_use`,
+  `not_tracked`, `object_not_present`, `over_payload`.
 - **Cancel** is always accepted and returns `canceled` with `{"effect_committed": false}`.
 - **Not done:** `timeout_s` is not enforced (the bridge's wait is the clock), and a repeated
   `attempt_id` is rejected rather than answered with its recorded result.

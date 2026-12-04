@@ -176,6 +176,40 @@ unchanged.
 - No LLM planned an A8 mission (map_area, object_held); prompt v3.5 is checked by tests only.
 - Nothing ran on a car or on the desktop (Phase D).
 
+### B7: the Executive plans find -> watch -> locate -> observe -> fetch (branch `feature/autonomy`)
+
+From `origin/feature/agent-integration` (035fbe6). "Find the red box and grab it" becomes six tasks over the
+three cars: map_area (lidar_01), find_object (camera_01), watch_robot gripper_01 (lidar_01), locate_self
+(gripper_01), observe_object beside gripper_01 (camera_01), fetch_object (gripper_01), each depending on the
+one before. The object's map position goes through the Executive's world model, never through the planner.
+Choices: `DECISIONS.md` "B7"; agent side: `docs/instance-agent-contract.md` "The autonomy chain (B7)".
+
+- **Catalog:** five new skills (timeouts 300 / 120 / 120 / 240 / 600 s); camera_01 is `rgbd_camera`,
+  "visual odometry; located by a peer LiDAR"; gripper_01 is "tracked by a peer LiDAR".
+- **World:** `object_seen` with `attrs.xy_map` (+ sigma, sources, stamp) creates or updates the object;
+  code fills `object_estimate` into watch_robot / observe_object / fetch_object; a fetch with held true is
+  the possession record.
+- **Planner:** Baseline template for find / fetch / grab / pick up / secure + an object; prompt v3.6 rule 17
+  and one example; the validator accepts the new skills only for robots whose report serves them ready.
+- **Fake fleets:** the five skills (new keys only, labelled synthetic) and a capabilities report.
+- **UI:** the plan table describes the new skills; the Map tab draws the object (marker, sigma ellipse,
+  label) once the world holds its map position.
+
+**How it was checked** (2026-12-03, laptop, WSL2 Ubuntu 24.04, Baseline planner, fake fleet SIM):
+
+| Check | Result |
+| --- | --- |
+| Executive pytest (hive-exec venv) | 789 passed |
+| live-data pytest (system `python3`) | 152 passed |
+| `npm test` (WSL Node 22) | 385 of 389 passed; the 4 failures are `scripts/ports.test.js` under WSL mirrored networking, as at A8 |
+| mock e2e | 62/62 |
+| `backend/scripts/b_e2e.py` over Synapse + ROS fake fleet | 13/13 (the old 12, object_held now the chain, + find_and_grab) |
+| Browser mission over Synapse + ROS fake fleet | "Find the red box and grab it": 6 tasks, completed in 17 s, red_block_1 at (2.8, 1.8) held by gripper_01, marker on the Map tab (`docs/evidence/ui/README.md` "B7") |
+
+**Not tested:** no hive-agent fleet serves the five skills yet (its B8); no LLM planned a B7 mission
+(prompt v3.6 is checked by tests only); the timeouts are not yet checked against agent run times; nothing
+ran on a car.
+
 ### H1: integration release for the desktop
 
 No behaviour change. hive-agent pins this branch and runs it on the desktop against the real cars.

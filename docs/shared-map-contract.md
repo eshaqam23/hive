@@ -2,7 +2,8 @@
 
 The Map tab and Chat's mini map draw one shared map of the room. Many cars will feed it; fused shared perception is not built yet.
 
-- Since A8, `GET /api/exec/map` (`backend/hive_exec/api.py`, `backend/hive_exec/shared_map.py`) serves the run's latest **map_area** map: its occupancy grid, every catalog robot with `pose: null`, no objects or regions, and a `provenance` block. See [Served from a map_area record](#served-from-a-map_area-record-a8).
+- Since A8, `GET /api/exec/map` (`backend/hive_exec/api.py`, `backend/hive_exec/shared_map.py`) serves the run's latest **map_area** map: its occupancy grid, every catalog robot with `pose: null`, no regions, and a `provenance` block. Since B7
+  `objects` lists every object whose map position the Executive's world holds (see [Objects from the world](#objects-from-the-world-b7)). See [Served from a map_area record](#served-from-a-map_area-record-a8).
 - With no map record in the run (a reset starts a new run) it answers:
 
   ```json
@@ -126,7 +127,17 @@ Other fields:
 - `origin` is the YAML's `[x, y, yaw]` as `{x, y, theta}`.
 - `revision` is the record's `seq` (1, 2, ... in the run) and `epoch` is the record's `id`, so every new map refits the view.
 - `known_fraction` is worked out from the served grid.
-- `robots` is every catalog robot with `pose: null`, `source: null`, `age_s: null`; `objects` and `regions` are `[]`.
+- `robots` is every catalog robot with `pose: null`, `source: null`, `age_s: null`; `regions` is `[]`.
+- `objects` (B7): see below.
+
+### Objects from the world (B7)
+
+One entry per object belief with a map position (`xy_map`, from an `object_seen` whose `attrs` carry it:
+`find_object`, `observe_object`): `{"id", "class" (the label), "pose": {"x", "y", "theta": 0},
+"covariance": [[s^2, 0], [0, s^2]] or null when no sigma was reported, "sources", "age_s"}` (seconds since the
+position was accepted). A held object keeps its position while it stays where it was seen. The UI drops an
+object without a finite `pose.x` / `pose.y` and draws the covariance as a dashed ellipse. The list is built
+on the Executive's loop, so the map route never reads the world from another thread.
 
 ### `provenance` — an addition
 

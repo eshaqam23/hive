@@ -109,6 +109,20 @@ with a line in DECISIONS.md "A8":
 Every other hard rule stands: live-data safety untouched, no secrets, SIM (and EMULATED) labels, ask
 before sudo or system installs, small commits.
 
+## B7 exceptions
+Phase B7 (branch `feature/autonomy` from `origin/feature/agent-integration` 035fbe6, pushed once with
+`git push -u origin feature/autonomy`, no PR; the hive-agent phase prompt is B7 in its
+docs/FABLE_PROMPTS.md) may change hard rule 2 for these only, each with a line in DECISIONS.md "B7":
+1. New skills `find_object`, `watch_robot`, `locate_self`, `observe_object`, `fetch_object` (catalog:
+   camera_01 += find_object, observe_object, locate_self; lidar_01 += watch_robot; gripper_01 +=
+   locate_self, fetch_object). Existing skills, their params and result keys are unchanged.
+2. The world model holds an object's map position (`xy_map`) from `object_seen` attrs, and code fills
+   `object_estimate` (and find_object's `label` / `object_id`) into params at dispatch.
+3. The autonomy skills need a fleet report that serves them ready; the fake fleets now send one.
+4. The Baseline planner's find / fetch / grab / pick up / secure template and prompt rule 17.
+The envelope, ExecuteSkill.action and FleetControl.srv are unchanged; the planner never writes a
+coordinate (contracts refuse any extra field, and find_object's query takes letters and spaces only).
+
 ## Baseline
 Taken 2026-11-18 before any code change, on feature/executive = origin/feature/live-data
 (76dc4d4) + this doc. Machine: Windows 11 laptop (RTX 5070 Laptop GPU), WSL2 Ubuntu 24.04.
@@ -124,9 +138,9 @@ hive-exec venv has FastAPI + pytest-asyncio but no cv2, so test_adapters.py fail
 System pytest 7.4 warns "Unknown config option: asyncio_mode"; that is expected.
 - live-data (system python3, expect 152):
   `python3 -m pytest backend/tests -q --ignore=backend/tests/test_api.py --ignore=backend/tests/test_contracts.py --ignore=backend/tests/test_executive.py --ignore=backend/tests/test_validator.py --ignore=backend/tests/test_operator_messages.py --ignore=backend/tests/test_fleet_report.py --ignore=backend/tests/test_shared_map.py --ignore-glob='backend/tests/test_llm_*'`
-- exec (hive-exec venv, expect 740 after A8; 607 after the WS5 verify 4 notes; 604 after the WS5 fix batch 3; 587 after the WS5 fix batch 2; 569 after the WS5 fixes; 553 after WS5; 518 after WS4; 442 after WS3; 411 after the WS2 fixes; 390 after WS2; 308 after WS1; 244 after prompt 9):
+- exec (hive-exec venv, expect 789 after B7; 740 after A8; 607 after the WS5 verify 4 notes; 604 after the WS5 fix batch 3; 587 after the WS5 fix batch 2; 569 after the WS5 fixes; 553 after WS5; 518 after WS4; 442 after WS3; 411 after the WS2 fixes; 390 after WS2; 308 after WS1; 244 after prompt 9):
   `~/.venvs/hive-exec/bin/python -m pytest backend/tests/test_api.py backend/tests/test_contracts.py backend/tests/test_executive.py backend/tests/test_validator.py backend/tests/test_operator_messages.py backend/tests/test_fleet_report.py backend/tests/test_shared_map.py backend/tests/test_llm_*.py -q`
-- Also run `npm test` (Windows Node, expect 387 after A8, 35 files; under WSL Node with mirrored networking the 4 `scripts/ports.test.js` tests fail because a closed localhost port accepts connections; 358 after the WS5 fix batch 3, 35 files; 357 after the WS5 fix batch 2; 356 after the WS5 fixes; 355 after WS5; 341 after WS4; 322 after WS3; 315 after the WS2 fixes; 313 after WS2; 305 after WS1; 297 before it) and the mock e2e from the Baseline section (61/62 on the laptop at A8's start and end: the mixed-topic-list test misses the /tf watch_failed status, before and after A8).
+- Also run `npm test` (Windows Node, expect 389 after B7, 387 after A8, 35 files; under WSL Node with mirrored networking the 4 `scripts/ports.test.js` tests fail because a closed localhost port accepts connections; 358 after the WS5 fix batch 3, 35 files; 357 after the WS5 fix batch 2; 356 after the WS5 fixes; 355 after WS5; 341 after WS4; 322 after WS3; 315 after the WS2 fixes; 313 after WS2; 305 after WS1; 297 before it) and the mock e2e from the Baseline section (61/62 on the laptop at A8's start and end: the mixed-topic-list test misses the /tf watch_failed status, before and after A8).
 - Prompt evaluation against a live model (WS2, not part of the suites): `backend/scripts/prompt_eval.py` runs the ten
   labelled commands through the Executive on the fake fleet with the `executive` role of an explicitly named provider
   store, prints a PASS/FAIL table and exits 1 on any failure (2 when the store or provider is unusable). Keys are never

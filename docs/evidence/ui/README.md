@@ -164,3 +164,23 @@ Images are in `a8/`. Nothing here comes from a car or from hive-agent.
 |---|---|---|
 | `a8/map-sim.png` | `node scripts/hive.mjs --no-open` with `HIVE_ROS_SETUP=backend/test/mock_ros/setup.bash`, `HIVE_CORE_DIR=~/.hive-bridge-a8/core` (patch v2) and a throwaway `HIVE_PROVIDERS_FILE`: car backend on the mock ROS, fake fleet (ROS_DOMAIN_ID 77), bridge, Executive (gateway synapse), Vite. Then, through the API: reset (world fixed), mission "Map the arena" with the Baseline planner, approve rev 1. | Run run-7b1f4810, mission m1-26a012 completed. One task, `map_area` on lidar_01. `GET /api/exec/map`: available, 80×60 cells, provenance `{source: map_area, robot_id: lidar_01, attempt_id: 1.t1.a1-6810, coverage: 0.95, evidence: simulated}`. The Map tab reads "map_area by lidar_01 · 95% coverage", with the SIM tag. The fake fleet's map is synthetic. |
 | `a8/fleet-emulated.png` | The Executive in-process on the test fixture `StubFleetGateway(agent_robots(full_caps()), EMULATED_FLEET)` from `backend/tests/fleet_stub.py` (no fleet, no bridge, no skill runs), and Vite. Three saved cars were put in the page's localStorage first, because the Fleet tab shows Executive blocks only on saved cars. | Fleet report `{kind: hive_agent, profile: laptop, evidence: emulated}`. Each car's Executive block has the EMULATED tag, "idle", "battery unknown" (the stub sends no battery_pct) and the stub's location. The car links are offline: no car backend ran. |
+
+## B7: find the red box and grab it (branch feature/autonomy)
+
+2026-12-03, laptop, WSL2 Ubuntu 24.04. Stack: `npm run hive -- --no-open` inside WSL with HIVE_GATEWAY=synapse,
+HIVE_DEFAULT_PLANNER=baseline, HIVE_SIM_WORLD=fixed, HIVE_SIM_TIME_SCALE=0.25, HIVE_ROS_WS=~/hive_ros_ws_a8,
+HIVE_ROS_SETUP=backend/test/mock_ros/setup.bash (mock car backend), the ROS fake fleet on domain 77 behind the
+Synapse bridge. Browser: Playwright Chromium at 1440 x 1000. All data is simulated (SIM tags).
+
+| File | Shows |
+| --- | --- |
+| `b7/b7-plan.png` | the Baseline plan for "Find the red box and grab it": T1 Map arena (lidar_01), T2 Find red box in the arena (camera_01), T3 Track gripper 01 near red_block_1 (lidar_01), T4 Locate itself on the map (gripper_01), T5 Re-observe red_block_1 beside gripper 01 (camera_01), T6 Fetch red_block_1 (gripper_01), each waiting on the one before |
+| `b7/b7-mission-completed.png` | all six done over Synapse ("6 round trip(s)"), each result row (synthetic), "Mission complete · 17 s", gripper_01 "holds red_block_1", the agent report for t6 carrying the Executive's `object_estimate` (xy_map [2.8, 1.8], sigma 0.05 from observe_object) |
+| `b7/b7-map-object.png` | the Map tab: the SIM map_area map with the `red_block` marker and its dashed sigma ellipse at (2.8, 1.8) |
+
+Marker check in the page: `[data-testid="object-marker-red_block_1"]` title "red_block (red_block_1) · seen by
+camera_01, gripper_01", ellipse present, map tag SIM. `/api/exec/map` objects:
+`[{"id": "red_block_1", "class": "red_block", "pose": {"x": 2.8, "y": 1.8, "theta": 0.0}, "covariance": [[0.0025, 0.0], [0.0, 0.0025]], "sources": ["camera_01", "gripper_01"], ...}]`.
+
+Seen, not changed: the Agent reports rail tags a dispatch line with every robot id its text names, so t6's line
+reads "camera_01, gripper_01" because the estimate's `sources` lists both (`robotsIn` in chatModel.js).
