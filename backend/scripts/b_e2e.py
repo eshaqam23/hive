@@ -195,8 +195,12 @@ async def story_map_incomplete(ex):
                      final if ok else f"{final} (checks failed)", notes=f"error codes: {codes}")
 
 
+B7_CHAIN = ["map_area", "find_object", "watch_robot", "locate_self", "observe_object", "fetch_object"]
+
+
 async def story_object_held(ex):
-    """A8: "Pick up the red block." finds it, then the gripper picks it and keeps it (no place)."""
+    """A8: "Pick up the red block." ends with the gripper holding it (no place). B7: the fake fleet's reports serve
+    the autonomy chain, so the plan is find -> fetch (a fleet that serves none still gets A8's find, then pick)."""
     await ex.reset("unknown")
     await ex.create_mission("Pick up the red block.")
     await approve(ex)
@@ -206,9 +210,28 @@ async def story_object_held(ex):
     final = await wait(ex, DONE)
     skills = [a.envelope["skill"] for a in ex.attempts.values()]
     held = ex.robots["gripper_01"].carried_object
-    ok = skills[-1:] == ["pick_object"] and "place_object" not in skills and held is not None
-    return summarize(ex, "pick up (object_held: find, then pick, no place)", "completed",
-                     final if ok else f"{final} (checks failed)", notes=f"held by gripper_01: {held}")
+    ok = skills[-1:] == ["fetch_object"] and "place_object" not in skills and held is not None
+    return summarize(ex, "pick up (object_held: the gripper keeps it, no place)", "completed",
+                     final if ok else f"{final} (checks failed)", notes=f"skills {skills}; held by gripper_01: {held}")
+
+
+async def story_find_and_grab(ex):
+    """B7: "Find the red box and grab it" is six tasks over three cars; the object's map position reaches the
+    position skills through the Executive's world (object_estimate in params), never through the planner."""
+    await ex.reset("unknown")
+    await ex.create_mission("Find the red box and grab it")
+    await approve(ex)
+    final = await wait(ex, DONE, 120)
+    skills = [a.envelope["skill"] for a in ex.attempts.values()]
+    params = {a.envelope["skill"]: a.envelope["params"] for a in ex.attempts.values()}
+    b = ex.world.objects.get("red_block_1")
+    estimates = [((params.get(k) or {}).get("object_estimate") or {}).get("xy_map")
+                 for k in ("watch_robot", "observe_object", "fetch_object")]
+    ok = (skills == B7_CHAIN and b is not None and b.held_by == "gripper_01" and b.xy_map is not None
+          and all(e is not None for e in estimates))
+    return summarize(ex, "find the red box and grab it (B7 autonomy chain)", "completed",
+                     final if ok else f"{final} (checks failed)",
+                     notes=f"skills {skills}; object xy_map {None if b is None else b.xy_map}; estimates {estimates}")
 
 
 async def main():
@@ -229,7 +252,7 @@ async def main():
     rows = []
     for story in (story_unknown, story_known, story_camera, story_ambiguous, story_failure_recovery,
                   story_failure_block, story_cancel, story_task_stop, story_uncertain,
-                  story_map, story_map_incomplete, story_object_held):
+                  story_map, story_map_incomplete, story_object_held, story_find_and_grab):
         row = await story(ex)
         rows.append(row)
         print(f"{'PASS' if row['pass'] else 'FAIL'}  {row['story']}: {row['final']}  "

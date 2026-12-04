@@ -157,4 +157,15 @@ describe("SharedMap provenance tag (A8)", () => {
     expect(screen.getByTestId("demo-watermark")).toBeTruthy();
     expect(screen.queryByTestId("map-tag")).toBe(null);
   });
+
+  it("B7: draws the found object's marker with its class, and the Objects layer hides it", () => {
+    const red = { id: "red_block_1", class: "red_block", pose: { x: 0.5, y: 0.5, theta: 0 }, covariance: [[0.0025, 0], [0, 0.0025]], sources: ["camera_01", "gripper_01"], age_s: 2 };
+    page({ map: { ...builtMap, objects: [red] } });
+    const marker = screen.getByTestId("object-marker-red_block_1");
+    expect(within(marker).getByText("red_block")).toBeTruthy();
+    expect(marker.querySelector("title").textContent).toBe("red_block (red_block_1) · seen by camera_01, gripper_01");
+    expect(marker.querySelector("ellipse")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Objects" }));
+    expect(screen.queryByTestId("object-marker-red_block_1")).toBe(null);
+  });
 });

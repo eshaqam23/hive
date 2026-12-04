@@ -139,3 +139,12 @@ describe("provenance (A8)", () => {
     expect(mapTag(null)).toBe(null);
   });
 });
+
+describe("B7: objects from the Executive's world", () => {
+  const obj = (id, pose) => ({ id, class: "red_block", pose, covariance: null, sources: ["camera_01"], age_s: 1 });
+  it("keeps an object with a finite map position and drops one without", () => {
+    const raw = { available: true, schema: SCHEMA, occupancy: null, robots: [], regions: [],
+      objects: [obj("red_block_1", { x: 2.8, y: 1.8, theta: 0 }), obj("a", { x: NaN, y: 1 }), obj("b", null), null, { pose: { x: 1, y: 1 } }] };
+    expect(parseSharedMap(raw).objects.map((o) => o.id)).toEqual(["red_block_1"]);
+  });
+});

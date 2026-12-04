@@ -142,6 +142,12 @@ describe("rows", () => {
     expect(describeWhat({ kind: "scan_route", route_id: "pickup_corridor" }, null)).toBe("Scan pickup corridor");
     expect(describeWhat({ kind: "pick_object", object_query: { label: "blue_block" } }, null)).toBe("Pick up blue block");
     expect(describeWhat({ kind: "map_area", area_id: "arena" }, null)).toBe("Map arena");
+    // B7: the autonomy chain, objects by id only
+    expect(describeWhat({ kind: "find_object", query: "red box" }, null)).toBe("Find red box in the arena");
+    expect(describeWhat({ kind: "watch_robot", robot_id: "gripper_01", object_id: "red_block_1" }, null)).toBe("Track gripper 01 near red_block_1");
+    expect(describeWhat({ kind: "locate_self" }, null)).toBe("Locate itself on the map");
+    expect(describeWhat({ kind: "observe_object", object_id: "red_block_1", helper_id: "gripper_01" }, null)).toBe("Re-observe red_block_1 beside gripper 01");
+    expect(describeWhat({ kind: "fetch_object", object_id: "red_block_1" }, null)).toBe("Fetch red_block_1");
     expect(describeWhat({ kind: "wave" }, null)).toBe("wave");
     expect(describeWhat(null, null)).toBe("");
   });
